@@ -1,7 +1,9 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace JarCommon {
     enum class LaunchMode { JavaExe = 0, DirectJVM = 1 };
@@ -33,6 +35,13 @@ namespace JarCommon {
     } // namespace SplashLayout
 
     extern const std::unordered_map<std::string, unsigned int> JAVA_VERSION_MAP;
+
+    [[nodiscard]] std::vector<std::wstring> withProgramProperties(
+        const std::vector<std::wstring> &jvmArgs,
+        std::wstring_view programName,
+        std::wstring_view programVersion);
+
+    [[nodiscard]] std::wstring quoteWindowsCommandLineArgument(std::wstring_view argument);
 
     /**
      * 完整结构

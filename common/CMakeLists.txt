@@ -10,3 +10,9 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
         imagehlp
         shlwapi
 )
+
+if(BUILD_TESTING)
+    add_executable(jarcommon_test tests/jarcommon_test.cpp)
+    target_link_libraries(jarcommon_test PRIVATE common)
+    add_test(NAME jarcommon_test COMMAND jarcommon_test)
+endif()

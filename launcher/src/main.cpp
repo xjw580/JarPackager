@@ -470,7 +470,7 @@ std::expected<bool, std::wstring> launchWithJavaExe(const std::wstring &javaPath
 
     // 添加JVM参数
     for (const auto &arg: jvmArgs) {
-        command += L" " + arg;
+        command += L" " + JarCommon::quoteWindowsCommandLineArgument(arg);
     }
 
     // 添加-jar参数
@@ -916,6 +916,8 @@ int wmain(int argc, wchar_t *argv[]) {
                         splashProgramVersion, launchMode, jarOffset, jarSize);
             return 0;
         }
+
+        jvmArgs = JarCommon::withProgramProperties(jvmArgs, splashProgramName, splashProgramVersion);
 
         // 将命令行参数添加到程序参数列表（从第二个参数开始，因为第一个是程序名）
         // 这样当通过文件关联启动时，被打开的文件路径会传递给 Java 程序
