@@ -1,5 +1,7 @@
 ﻿#include "packagedexe.h"
+#include "modify.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -166,9 +168,24 @@ namespace {
         require(readPrefix(path, 12) == before);
         require(JarCommon::readPackagedExe(path).has_value());
     }
+
+    void opensQtStyleTemporaryPath(const std::filesystem::path &executablePath,
+                                   const std::filesystem::path &directory) {
+        const auto temporaryPath = directory / ".modified.exe.XXXXXX.tmp";
+        std::filesystem::copy_file(executablePath, temporaryPath);
+
+        PEModifier nativePathModifier(temporaryPath.wstring());
+        require(nativePathModifier.loadFile().has_value());
+
+        std::wstring qtStylePath = temporaryPath.wstring();
+        std::ranges::replace(qtStylePath, L'\\', L'/');
+        PEModifier qtPathModifier(qtStylePath);
+        require(qtPathModifier.loadFile().has_value());
+    }
 } // namespace
 
-int main() {
+int main(const int argc, char *argv[]) {
+    require(argc > 0);
     const auto uniqueSuffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
                               std::to_string(std::random_device{}());
     const auto directory = std::filesystem::temp_directory_path() / ("jarpackager-packagedexe-test-" + uniqueSuffix);
@@ -182,6 +199,7 @@ int main() {
     rejectsTruncatedFooter(directory);
     rejectsInvalidLaunchMode(directory);
     refusesInPlaceRewrite(directory);
+    opensQtStyleTemporaryPath(std::filesystem::path(argv[0]), directory);
 
     std::filesystem::remove_all(directory);
 }

@@ -47,6 +47,15 @@ target_include_directories(${PROJECT_NAME} PRIVATE
         ${CMAKE_CURRENT_BINARY_DIR}  # 用于生成的ui_*.h文件
 )
 
+if(BUILD_TESTING)
+    add_executable(temporaryexe_test tests/temporaryexe_test.cpp)
+    target_link_libraries(temporaryexe_test PRIVATE
+            Qt${QT_VERSION_MAJOR}::Core
+            common
+    )
+    add_test(NAME temporaryexe_test COMMAND temporaryexe_test)
+endif()
+
 # 设置目标属性
 set_target_properties(${PROJECT_NAME} PROPERTIES
         MACOSX_BUNDLE TRUE

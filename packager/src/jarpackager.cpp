@@ -1037,15 +1037,18 @@ void JarPackagerWindow::on_modifyExeBtn_clicked() {
     }
 
     const QFileInfo destinationInfo(destinationPath);
-    QTemporaryFile temporaryFile(destinationInfo.dir().filePath("." + destinationInfo.fileName() + ".XXXXXX.tmp"));
-    temporaryFile.setAutoRemove(false);
-    if (!temporaryFile.open()) {
-        QMessageBox::critical(this, "保存EXE参数失败",
-                              QString("无法在目标目录创建临时文件: %1").arg(temporaryFile.errorString()));
-        return;
+    QString temporaryPath;
+    {
+        QTemporaryFile temporaryFile(
+            destinationInfo.dir().filePath("." + destinationInfo.fileName() + ".XXXXXX.tmp"));
+        temporaryFile.setAutoRemove(false);
+        if (!temporaryFile.open()) {
+            QMessageBox::critical(this, "保存EXE参数失败",
+                                  QString("无法在目标目录创建临时文件: %1").arg(temporaryFile.errorString()));
+            return;
+        }
+        temporaryPath = temporaryFile.fileName();
     }
-    const QString temporaryPath = temporaryFile.fileName();
-    temporaryFile.close();
 
     const auto parameters = packagedExeParametersFromConfig(config);
     if (const auto rewritten =
