@@ -32,15 +32,13 @@ struct EndOfCentralDirectory {
 #pragma pack(pop)
 
 class SplashGuard {
-private:
+  private:
     bool m_shouldExit = false;
     std::mutex m_mutex{};
     std::shared_ptr<SplashScreen> m_splashScreen = nullptr;
 
-public:
-    ~SplashGuard() {
-        closeSplash();
-    }
+  public:
+    ~SplashGuard() { closeSplash(); }
 
     void closeSplash() {
         std::lock_guard lock(m_mutex);
@@ -53,7 +51,8 @@ public:
 
     bool initSplash(std::shared_ptr<SplashScreen> splashScreen) {
         std::lock_guard lock(m_mutex);
-        if (m_shouldExit)return false;
+        if (m_shouldExit)
+            return false;
         m_splashScreen = std::move(splashScreen);
         if (m_splashScreen) {
             m_splashScreen->Show();
@@ -98,25 +97,11 @@ static std::expected<size_t, std::wstring> findEOCD(const std::vector<uint8_t> &
 
 // UTF-8和宽字符转换辅助函数
 std::string wstringToUtf8(const std::wstring &wstr) {
-    return std::wstring_convert<std::codecvt_utf8<wchar_t> >().to_bytes(wstr);
+    return std::wstring_convert<std::codecvt_utf8<wchar_t>>().to_bytes(wstr);
 }
 
 std::wstring utf8ToWstring(const std::string &utf8) {
-    return std::wstring_convert<std::codecvt_utf8<wchar_t> >().from_bytes(utf8);
-}
-
-// 辅助函数：分割宽字符串
-std::vector<std::wstring> splitWString(const std::wstring &str, wchar_t delimiter) {
-    std::vector<std::wstring> result;
-    std::wstringstream ss(str);
-    std::wstring item;
-
-    while (std::getline(ss, item, delimiter)) {
-        if (!item.empty()) {
-            result.push_back(item);
-        }
-    }
-    return result;
+    return std::wstring_convert<std::codecvt_utf8<wchar_t>>().from_bytes(utf8);
 }
 
 // 获取当前可执行文件路径
@@ -147,12 +132,11 @@ std::expected<std::wstring, std::wstring> findJavaPath() {
     // 检查常见安装路径
     std::vector<std::wstring> searchPaths = {
         L"C:\\Program Files\\Java", L"C:\\Program Files (x86)\\Java", L"C:\\Program Files\\Eclipse Adoptium",
-        L"C:\\Program Files\\Amazon Corretto", L"C:\\Program Files\\Microsoft\\jdk"
-    };
+        L"C:\\Program Files\\Amazon Corretto", L"C:\\Program Files\\Microsoft\\jdk"};
 
-    for (const auto &basePath: searchPaths) {
+    for (const auto &basePath : searchPaths) {
         if (std::filesystem::exists(basePath)) {
-            for (const auto &entry: std::filesystem::directory_iterator(basePath)) {
+            for (const auto &entry : std::filesystem::directory_iterator(basePath)) {
                 if (entry.is_directory()) {
                     if (auto javaExe = entry.path() / "bin" / JarCommon::JAVA_EXE_NAME;
                         std::filesystem::exists(javaExe)) {
@@ -169,15 +153,13 @@ std::expected<std::wstring, std::wstring> findJavaPath() {
 // 查找JVM.dll路径
 std::expected<std::wstring, std::wstring> findJvmPath() {
     // 检查常见JVM路径
-    std::vector<std::wstring> searchPaths = {
-        L"C:\\Program Files\\Java", L"C:\\Program Files (x86)\\Java",
-        L"C:\\Program Files\\Eclipse Adoptium",
-        L"C:\\Program Files\\Amazon Corretto"
-    };
+    std::vector<std::wstring> searchPaths = {L"C:\\Program Files\\Java", L"C:\\Program Files (x86)\\Java",
+                                             L"C:\\Program Files\\Eclipse Adoptium",
+                                             L"C:\\Program Files\\Amazon Corretto"};
 
-    for (const auto &basePath: searchPaths) {
+    for (const auto &basePath : searchPaths) {
         if (std::filesystem::exists(basePath)) {
-            for (const auto &entry: std::filesystem::directory_iterator(basePath)) {
+            for (const auto &entry : std::filesystem::directory_iterator(basePath)) {
                 if (entry.is_directory()) {
                     // 优先查找server版本
                     auto serverJvm = entry.path() / "bin" / "server" / JarCommon::JVM_DLL_NAME;
@@ -195,93 +177,6 @@ std::expected<std::wstring, std::wstring> findJvmPath() {
     }
 
     return std::unexpected{L"未找到JVM动态库"};
-}
-
-std::expected<bool, std::wstring>
-extractJarInfo(const std::wstring &filePath, uint64_t &jarOffset, uint64_t &jarSize, uint64_t &splashImageSize,
-               bool &splashShowProgress, bool &splashShowProgressText, int &launchTime, uint64_t &timestamp,
-               uint32_t &javaVersion, std::wstring &mainClass, std::vector<std::wstring> &jvmArgs,
-               std::vector<std::wstring> &programArgs, std::wstring &javaPath, std::wstring &jarExtractPath,
-               std::wstring &splashProgramName, std::wstring &splashProgramVersion, JarCommon::LaunchMode &launchMode,
-               float &titlePosX, float &titlePosY, float &versionPosX, float &versionPosY, float &statusPosX,
-               float &statusPosY, float &titleFontSizePercent, float &versionFontSizePercent,
-               float &statusFontSizePercent) {
-    std::ifstream file(filePath, std::ios::binary);
-    if (!file.is_open()) {
-        return std::unexpected{L"无法打开文件: " + filePath};
-    }
-
-    file.seekg(0, std::ios::end);
-    const int64_t fileSize = file.tellg();
-
-    if (fileSize < static_cast<int64_t>(sizeof(JarCommon::JarFooter))) {
-        return std::unexpected{L"文件太小，不包含有效的JAR信息"};
-    }
-
-    file.seekg(fileSize - sizeof(JarCommon::JarFooter));
-    JarCommon::JarFooter footer;
-    file.read(reinterpret_cast<char *>(&footer), sizeof(footer));
-
-    if (!file.good() || footer.magic != JarCommon::JAR_MAGIC) {
-        return std::unexpected{L"无效的JAR文件格式"};
-    }
-
-    const int64_t stringsOffset = fileSize - sizeof(JarCommon::JarFooter) - footer.mainClassLength -
-                                  footer.jvmArgsLength - footer.programArgsLength - footer.javaPathLength -
-                                  footer.jarExtractPathLength - footer.splashProgramNameLength -
-                                  footer.splashProgramVersionLength;
-    file.seekg(stringsOffset);
-
-    auto readUtf8String = [&](const uint32_t length) -> std::wstring {
-        if (length == 0)
-            return L"";
-        std::vector<char> buffer(length);
-        file.read(buffer.data(), length);
-        std::string utf8Str(buffer.begin(), buffer.end());
-        return utf8ToWstring(utf8Str);
-    };
-
-    mainClass = readUtf8String(footer.mainClassLength);
-
-    if (footer.jvmArgsLength > 0) {
-        const std::wstring jvmArgsStr = readUtf8String(footer.jvmArgsLength);
-        jvmArgs = splitWString(jvmArgsStr, L'\n');
-    } else {
-        jvmArgs.clear();
-    }
-
-    if (footer.programArgsLength > 0) {
-        const std::wstring programArgsStr = readUtf8String(footer.programArgsLength);
-        programArgs = splitWString(programArgsStr, L'\n');
-    } else {
-        programArgs.clear();
-    }
-
-    javaPath = readUtf8String(footer.javaPathLength);
-    jarExtractPath = readUtf8String(footer.jarExtractPathLength);
-    splashProgramName = readUtf8String(footer.splashProgramNameLength);
-    splashProgramVersion = readUtf8String(footer.splashProgramVersionLength);
-
-    jarOffset = footer.jarOffset;
-    jarSize = footer.jarSize;
-    splashImageSize = footer.splashImageSize;
-    splashShowProgress = footer.splashShowProgress;
-    splashShowProgressText = footer.splashShowProgressText;
-    launchTime = footer.launchTime;
-    javaVersion = footer.javaVersion;
-    launchMode = footer.launchMode;
-    titlePosX = footer.titlePosX;
-    titlePosY = footer.titlePosY;
-    versionPosX = footer.versionPosX;
-    versionPosY = footer.versionPosY;
-    statusPosX = footer.statusPosX;
-    statusPosY = footer.statusPosY;
-    titleFontSizePercent = footer.titleFontSizePercent;
-    versionFontSizePercent = footer.versionFontSizePercent;
-    statusFontSizePercent = footer.statusFontSizePercent;
-    timestamp = footer.timestamp;
-
-    return true;
 }
 
 std::wstring expandEnvironmentVariablesWindows(const std::wstring &path) {
@@ -359,7 +254,6 @@ std::expected<bool, std::wstring> extractJarFile(const std::wstring &executableP
 
     return true;
 }
-
 
 std::wstring calculateMD5(const std::vector<std::uint8_t> &data) {
     HCRYPTPROV hProv = 0;
@@ -469,7 +363,7 @@ std::expected<bool, std::wstring> launchWithJavaExe(const std::wstring &javaPath
     std::wstring command = L"\"" + javaPath + L"\"";
 
     // 添加JVM参数
-    for (const auto &arg: jvmArgs) {
+    for (const auto &arg : jvmArgs) {
         command += L" " + JarCommon::quoteWindowsCommandLineArgument(arg);
     }
 
@@ -477,7 +371,7 @@ std::expected<bool, std::wstring> launchWithJavaExe(const std::wstring &javaPath
     command += L" -jar \"" + jarPath + L"\"";
 
     // 添加程序参数
-    for (const auto &arg: programArgs) {
+    for (const auto &arg : programArgs) {
         command += L" " + arg;
     }
 
@@ -510,8 +404,8 @@ std::expected<bool, std::wstring> launchWithJvmDll(const std::wstring &jvmPath, 
         return std::unexpected{L"无法加载JVM动态库"};
     }
 
-    typedef jint (JNICALL *CreateJavaVM_t)(JavaVM * *pvm, void **penv, void *args);
-    CreateJavaVM_t CreateJavaVM_func = (CreateJavaVM_t) GetProcAddress(jvmHandle, "JNI_CreateJavaVM");
+    typedef jint(JNICALL * CreateJavaVM_t)(JavaVM * *pvm, void **penv, void *args);
+    CreateJavaVM_t CreateJavaVM_func = (CreateJavaVM_t)GetProcAddress(jvmHandle, "JNI_CreateJavaVM");
 
     if (!CreateJavaVM_func) {
         FreeLibrary(jvmHandle);
@@ -522,7 +416,7 @@ std::expected<bool, std::wstring> launchWithJvmDll(const std::wstring &jvmPath, 
     std::vector<std::string> options;
     options.push_back("-Djava.class.path=" + wstringToUtf8(jarPath));
 
-    for (const auto &arg: jvmArgs) {
+    for (const auto &arg : jvmArgs) {
         options.push_back(wstringToUtf8(arg));
     }
 
@@ -540,7 +434,7 @@ std::expected<bool, std::wstring> launchWithJvmDll(const std::wstring &jvmPath, 
 
     JavaVM *jvm = nullptr;
     JNIEnv *env = nullptr;
-    jint result = CreateJavaVM_func(&jvm, (void **) &env, &vmArgs);
+    jint result = CreateJavaVM_func(&jvm, (void **)&env, &vmArgs);
 
     if (result != JNI_OK) {
         FreeLibrary(jvmHandle);
@@ -573,7 +467,7 @@ std::expected<bool, std::wstring> launchWithJvmDll(const std::wstring &jvmPath, 
 
     // 创建参数数组
     jobjectArray javaArgs =
-            env->NewObjectArray(static_cast<jsize>(programArgs.size()), env->FindClass("java/lang/String"), nullptr);
+        env->NewObjectArray(static_cast<jsize>(programArgs.size()), env->FindClass("java/lang/String"), nullptr);
     for (size_t i = 0; i < programArgs.size(); ++i) {
         jstring argStr = env->NewStringUTF(wstringToUtf8(programArgs[i]).c_str());
         env->SetObjectArrayElement(javaArgs, static_cast<jsize>(i), argStr);
@@ -584,133 +478,85 @@ std::expected<bool, std::wstring> launchWithJvmDll(const std::wstring &jvmPath, 
     env->CallStaticVoidMethod(mainClassObj, mainMethod, javaArgs);
 
     if (env->ExceptionCheck()) {
-    jthrowable ex = env->ExceptionOccurred();
-    env->ExceptionClear();
+        jthrowable ex = env->ExceptionOccurred();
+        env->ExceptionClear();
 
-    std::wstring error = L"Java程序执行时发生异常";
+        std::wstring error = L"Java程序执行时发生异常";
 
-    if (ex) {
-        jclass stringWriterClass = env->FindClass("java/io/StringWriter");
-        jclass printWriterClass = env->FindClass("java/io/PrintWriter");
-        jclass throwableClass = env->FindClass("java/lang/Throwable");
+        if (ex) {
+            jclass stringWriterClass = env->FindClass("java/io/StringWriter");
+            jclass printWriterClass = env->FindClass("java/io/PrintWriter");
+            jclass throwableClass = env->FindClass("java/lang/Throwable");
 
-        if (stringWriterClass && printWriterClass && throwableClass) {
-            jmethodID stringWriterCtor = env->GetMethodID(
-                stringWriterClass,
-                "<init>",
-                "()V"
-            );
+            if (stringWriterClass && printWriterClass && throwableClass) {
+                jmethodID stringWriterCtor = env->GetMethodID(stringWriterClass, "<init>", "()V");
 
-            jmethodID printWriterCtor = env->GetMethodID(
-                printWriterClass,
-                "<init>",
-                "(Ljava/io/Writer;)V"
-            );
+                jmethodID printWriterCtor = env->GetMethodID(printWriterClass, "<init>", "(Ljava/io/Writer;)V");
 
-            jmethodID printStackTraceMethod = env->GetMethodID(
-                throwableClass,
-                "printStackTrace",
-                "(Ljava/io/PrintWriter;)V"
-            );
+                jmethodID printStackTraceMethod =
+                    env->GetMethodID(throwableClass, "printStackTrace", "(Ljava/io/PrintWriter;)V");
 
-            jmethodID toStringMethod = env->GetMethodID(
-                stringWriterClass,
-                "toString",
-                "()Ljava/lang/String;"
-            );
+                jmethodID toStringMethod = env->GetMethodID(stringWriterClass, "toString", "()Ljava/lang/String;");
 
-            if (stringWriterCtor &&
-                printWriterCtor &&
-                printStackTraceMethod &&
-                toStringMethod) {
+                if (stringWriterCtor && printWriterCtor && printStackTraceMethod && toStringMethod) {
+                    jobject stringWriter = env->NewObject(stringWriterClass, stringWriterCtor);
 
-                jobject stringWriter = env->NewObject(
-                    stringWriterClass,
-                    stringWriterCtor
-                );
+                    if (stringWriter) {
+                        jobject printWriter = env->NewObject(printWriterClass, printWriterCtor, stringWriter);
 
-                if (stringWriter) {
-                    jobject printWriter = env->NewObject(
-                        printWriterClass,
-                        printWriterCtor,
-                        stringWriter
-                    );
+                        if (printWriter) {
+                            env->CallVoidMethod(ex, printStackTraceMethod, printWriter);
 
-                    if (printWriter) {
-                        env->CallVoidMethod(
-                            ex,
-                            printStackTraceMethod,
-                            printWriter
-                        );
+                            jstring stackTrace =
+                                static_cast<jstring>(env->CallObjectMethod(stringWriter, toStringMethod));
 
-                        jstring stackTrace = static_cast<jstring>(
-                            env->CallObjectMethod(
-                                stringWriter,
-                                toStringMethod
-                            )
-                        );
+                            if (stackTrace) {
+                                const char *utf = env->GetStringUTFChars(stackTrace, nullptr);
+                                if (utf) {
+                                    int len = MultiByteToWideChar(CP_UTF8, 0, utf, -1, nullptr, 0);
 
-                        if (stackTrace) {
-                            const char* utf = env->GetStringUTFChars(stackTrace, nullptr);
-                            if (utf) {
-                                int len = MultiByteToWideChar(
-                                    CP_UTF8,
-                                    0,
-                                    utf,
-                                    -1,
-                                    nullptr,
-                                    0
-                                );
+                                    if (len > 0) {
+                                        std::wstring wmsg(len - 1, L'\0');
 
-                                if (len > 0) {
-                                    std::wstring wmsg(len - 1, L'\0');
+                                        MultiByteToWideChar(CP_UTF8, 0, utf, -1, wmsg.data(), len);
 
-                                    MultiByteToWideChar(
-                                        CP_UTF8,
-                                        0,
-                                        utf,
-                                        -1,
-                                        wmsg.data(),
-                                        len
-                                    );
+                                        error = wmsg;
+                                    }
 
-                                    error = wmsg;
+                                    env->ReleaseStringUTFChars(stackTrace, utf);
                                 }
 
-                                env->ReleaseStringUTFChars(stackTrace, utf);
+                                env->DeleteLocalRef(stackTrace);
                             }
 
-                            env->DeleteLocalRef(stackTrace);
+                            env->DeleteLocalRef(printWriter);
                         }
 
-                        env->DeleteLocalRef(printWriter);
+                        env->DeleteLocalRef(stringWriter);
                     }
-
-                    env->DeleteLocalRef(stringWriter);
                 }
             }
+
+            if (throwableClass) {
+                env->DeleteLocalRef(throwableClass);
+            }
+
+            if (printWriterClass) {
+                env->DeleteLocalRef(printWriterClass);
+            }
+
+            if (stringWriterClass) {
+                env->DeleteLocalRef(stringWriterClass);
+            }
+
+            env->DeleteLocalRef(ex);
         }
 
-        if (throwableClass) {
-            env->DeleteLocalRef(throwableClass);
-        }
+        jvm->DestroyJavaVM();
+        FreeLibrary(jvmHandle);
 
-        if (printWriterClass) {
-            env->DeleteLocalRef(printWriterClass);
-        }
-
-        if (stringWriterClass) {
-            env->DeleteLocalRef(stringWriterClass);
-        }
-
-        env->DeleteLocalRef(ex);
+        return std::unexpected{error};
     }
-
-    jvm->DestroyJavaVM();
-    FreeLibrary(jvmHandle);
-
-    return std::unexpected{error};
-}
 
     jvm->DestroyJavaVM();
     FreeLibrary(jvmHandle);
@@ -759,7 +605,7 @@ void showJarInfo(const std::wstring &mainClass, const uint32_t javaVersion, cons
     info << L"Java 版本: " << (javaVer.empty() ? L"未指定" : javaVer) << L"\n";
     info << L"时间戳: " << timestamp << L"\n";
     info << L"启动模式: " << (launchMode == JarCommon::LaunchMode::DirectJVM ? L"direct_jvm" : JarCommon::JAVA_EXE_NAME)
-            << L"\n";
+         << L"\n";
     info << L"主类: " << (mainClass.empty() ? L"未指定" : mainClass) << L"\n";
     info << L"Java 路径: " << (javaPath.empty() ? L"未指定" : javaPath) << L"\n";
     info << L"Splash 图片大小: " << splashImageSize << L" 字节\n";
@@ -776,14 +622,14 @@ void showJarInfo(const std::wstring &mainClass, const uint32_t javaVersion, cons
 
     if (!jvmArgs.empty()) {
         info << L"\nJVM 参数:\n";
-        for (const auto &arg: jvmArgs) {
+        for (const auto &arg : jvmArgs) {
             info << L"  " << arg << L"\n";
         }
     }
 
     if (!programArgs.empty()) {
         info << L"\n程序参数:\n";
-        for (const auto &arg: programArgs) {
+        for (const auto &arg : programArgs) {
             info << L"  " << arg << L"\n";
         }
     }
@@ -794,7 +640,7 @@ void showJarInfo(const std::wstring &mainClass, const uint32_t javaVersion, cons
 void showError(const std::wstring &message, const bool sync = false) {
     if (sync) {
         MessageBoxW(nullptr, message.c_str(), L"错误", MB_OK | MB_ICONERROR);
-    }else {
+    } else {
         std::thread t([message] {
             MessageBoxW(nullptr, message.c_str(), L"错误", MB_OK | MB_ICONERROR);
             exit(-1);
@@ -828,7 +674,8 @@ std::vector<char> loadImageFromExe(const std::wstring &exePath, const uint64_t i
 }
 
 void updateSplashProgress(const std::shared_ptr<SplashScreen> &splash, int launchTime) {
-    if (splash == nullptr)return;
+    if (splash == nullptr)
+        return;
     constexpr DWORD interval = 20;
     if (launchTime <= 0) {
         launchTime = 10000;
@@ -844,14 +691,13 @@ void updateSplashProgress(const std::shared_ptr<SplashScreen> &splash, int launc
     }
 }
 
-
 void SetDpiAwarenessIfNeeded() {
-    typedef BOOL (WINAPI *SetProcessDpiAwarenessContext_t)(DPI_AWARENESS_CONTEXT);
+    typedef BOOL(WINAPI * SetProcessDpiAwarenessContext_t)(DPI_AWARENESS_CONTEXT);
     if (IsWindows10OrGreater()) // 注意：这个宏实际检查主版本号 >= 10
     {
         if (HMODULE hUser32 = GetModuleHandleW(L"user32.dll")) {
-            if (auto pfn = reinterpret_cast<SetProcessDpiAwarenessContext_t>(GetProcAddress(
-                hUser32, "SetProcessDpiAwarenessContext"))) {
+            if (auto pfn = reinterpret_cast<SetProcessDpiAwarenessContext_t>(
+                    GetProcAddress(hUser32, "SetProcessDpiAwarenessContext"))) {
                 pfn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             }
         }
@@ -885,29 +731,38 @@ int wmain(int argc, wchar_t *argv[]) {
             return 1;
         }
 
-        // 提取JAR信息
-        uint64_t jarOffset, jarSize, imageSize;
-        uint32_t javaVersion;
-        std::wstring mainClass, javaPath, jarExtractPath, splashProgramName, splashProgramVersion;
-        std::vector<std::wstring> jvmArgs, programArgs;
-        JarCommon::LaunchMode launchMode;
-        bool splashShowProgress, splashShowProgressText;
-        int launchTime;
-        uint64_t timestamp;
-        float titlePosX, titlePosY, versionPosX, versionPosY;
-        float statusPosX, statusPosY;
-        float titleFontSizePercent, versionFontSizePercent, statusFontSizePercent;
-
-        auto result = extractJarInfo(executablePath, jarOffset, jarSize, imageSize, splashShowProgress,
-                                     splashShowProgressText, launchTime, timestamp, javaVersion, mainClass, jvmArgs,
-                                     programArgs, javaPath, jarExtractPath, splashProgramName, splashProgramVersion,
-                                     launchMode, titlePosX, titlePosY, versionPosX, versionPosY, statusPosX, statusPosY,
-                                     titleFontSizePercent, versionFontSizePercent, statusFontSizePercent);
-
-        if (!result) {
-            showError(result.error());
+        const auto packageResult = JarCommon::readPackagedExe(executablePath);
+        if (!packageResult) {
+            showError(packageResult.error());
             return 1;
         }
+        const auto &layout = packageResult->layout;
+        auto parameters = packageResult->parameters;
+        const auto jarOffset = layout.jarOffset;
+        const auto jarSize = layout.jarSize;
+        const auto imageSize = layout.splashImageSize;
+        const auto timestamp = layout.timestamp;
+        const auto javaVersion = parameters.javaVersion;
+        const auto &mainClass = parameters.mainClass;
+        auto &jvmArgs = parameters.jvmArgs;
+        auto &programArgs = parameters.programArgs;
+        const auto &javaPath = parameters.javaPath;
+        const auto &jarExtractPath = parameters.jarExtractPath;
+        const auto &splashProgramName = parameters.splashProgramName;
+        const auto &splashProgramVersion = parameters.splashProgramVersion;
+        const auto launchMode = parameters.launchMode;
+        const auto splashShowProgress = parameters.splashShowProgress;
+        const auto splashShowProgressText = parameters.splashShowProgressText;
+        const auto launchTime = parameters.launchTime;
+        const auto titlePosX = parameters.titlePosX;
+        const auto titlePosY = parameters.titlePosY;
+        const auto versionPosX = parameters.versionPosX;
+        const auto versionPosY = parameters.versionPosY;
+        const auto statusPosX = parameters.statusPosX;
+        const auto statusPosY = parameters.statusPosY;
+        const auto titleFontSizePercent = parameters.titleFontSizePercent;
+        const auto versionFontSizePercent = parameters.versionFontSizePercent;
+        const auto statusFontSizePercent = parameters.statusFontSizePercent;
 
         // 如果是info命令，显示信息后退出
         if (showInfo) {
@@ -927,15 +782,13 @@ int wmain(int argc, wchar_t *argv[]) {
 
         std::thread t([&] {
             struct Defer {
-                ~Defer() {
-                    splashGuard.closeSplash();
-                }
+                ~Defer() { splashGuard.closeSplash(); }
             } defer{};
             // 检查并提取JAR文件
             auto fileStem = std::filesystem::path(executablePath.c_str()).stem().wstring();
             bool needExtract = true;
             const std::wstring expandJarExtractPath =
-                    std::filesystem::path(expandEnvironmentVariablesWindows(jarExtractPath)) / (fileStem + L".jar");
+                std::filesystem::path(expandEnvironmentVariablesWindows(jarExtractPath)) / (fileStem + L".jar");
 
             if (std::filesystem::exists(expandJarExtractPath)) {
                 if (auto verifyResult = verifyJarFile(expandJarExtractPath, timestamp); verifyResult) {
@@ -946,7 +799,7 @@ int wmain(int argc, wchar_t *argv[]) {
             if (needExtract) {
                 const Footer footer{timestamp};
                 if (auto extractResult =
-                            extractJarFile(executablePath, expandJarExtractPath, jarOffset, jarSize, footer);
+                        extractJarFile(executablePath, expandJarExtractPath, jarOffset, jarSize, footer);
                     !extractResult) {
                     showError(extractResult.error());
                     return 1;
@@ -1021,11 +874,10 @@ int wmain(int argc, wchar_t *argv[]) {
         if (imageSize > 0 && IsWindows10OrGreater()) {
             if (const auto imageData = loadImageFromExe(executablePath, jarOffset + jarSize, imageSize);
                 !imageData.empty()) {
-                const auto splash = std::make_shared<SplashScreen>(imageData, splashProgramName, splashProgramVersion,
-                                                                   splashShowProgress, splashShowProgressText,
-                                                                   titlePosX, titlePosY, versionPosX, versionPosY,
-                                                                   statusPosX, statusPosY, titleFontSizePercent,
-                                                                   versionFontSizePercent, statusFontSizePercent);
+                const auto splash = std::make_shared<SplashScreen>(
+                    imageData, splashProgramName, splashProgramVersion, splashShowProgress, splashShowProgressText,
+                    titlePosX, titlePosY, versionPosX, versionPosY, statusPosX, statusPosY, titleFontSizePercent,
+                    versionFontSizePercent, statusFontSizePercent);
                 if (splashGuard.initSplash(splash)) {
                     updateSplashProgress(splash, launchTime);
                 }

@@ -8,9 +8,9 @@
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QMainWindow>
 #include <expected>
+#include <optional>
 
 #include "jarcommon.h"
-
 
 QT_BEGIN_NAMESPACE
 
@@ -20,9 +20,8 @@ namespace Ui {
 
 QT_END_NAMESPACE
 
-
 class PackageConfig {
-public:
+  public:
     QString jarPath{};
     QString outputPath{};
     QStringList jvmArgs{};
@@ -64,7 +63,7 @@ public:
 };
 
 class SoftConfig {
-public:
+  public:
     QString lastSoftConfigPath{};
     int windowX = -1;
     int windowY = -1;
@@ -82,7 +81,7 @@ class Packager {
 
     ~Packager() = delete;
 
-public:
+  public:
     struct PackageResult {
         QString outputPath;
         QString zipError;
@@ -127,32 +126,17 @@ public:
                const JarCommon::LaunchMode launchMode_, const QString &iconPath_, const bool showConsole_,
                float titlePosX_, float titlePosY_, float versionPosX_, float versionPosY_, float statusPosX_,
                float statusPosY_, float titleFontSizePercent_, float versionFontSizePercent_,
-               float statusFontSizePercent_, const bool requireAdmin_) : exeData(exeData_), jarPath(jarPath_),
-                                                                         splashImagePath(splashImagePath_),
-                                                                         splashShowProgress(splashShowProgress_),
-                                                                         splashShowProgressText(
-                                                                             splashShowProgressText_),
-                                                                         launchTime(launchTime_),
-                                                                         javaVersion(javaVersion_),
-                                                                         outputPath(outputPath_), mainClass(mainClass_),
-                                                                         jvmArgs(jvmArgs_), programArgs(programArgs_),
-                                                                         javaPath(javaPath_),
-                                                                         jarExtractPath(jarExtractPath_),
-                                                                         splashProgramName(splashProgramName_),
-                                                                         splashProgramVersion(splashProgramVersion_),
-                                                                         launchMode(launchMode_),
-                                                                         iconPath(iconPath_), showConsole(showConsole_),
-                                                                         titlePosX(titlePosX_), titlePosY(titlePosY_),
-                                                                         versionPosX(versionPosX_),
-                                                                         versionPosY(versionPosY_),
-                                                                         statusPosX(statusPosX_),
-                                                                         statusPosY(statusPosY_),
-                                                                         titleFontSizePercent(titleFontSizePercent_),
-                                                                         versionFontSizePercent(
-                                                                             versionFontSizePercent_),
-                                                                         statusFontSizePercent(statusFontSizePercent_),
-                                                                         requireAdmin(requireAdmin_) {
-        }
+               float statusFontSizePercent_, const bool requireAdmin_)
+            : exeData(exeData_), jarPath(jarPath_), splashImagePath(splashImagePath_),
+              splashShowProgress(splashShowProgress_), splashShowProgressText(splashShowProgressText_),
+              launchTime(launchTime_), javaVersion(javaVersion_), outputPath(outputPath_), mainClass(mainClass_),
+              jvmArgs(jvmArgs_), programArgs(programArgs_), javaPath(javaPath_), jarExtractPath(jarExtractPath_),
+              splashProgramName(splashProgramName_), splashProgramVersion(splashProgramVersion_),
+              launchMode(launchMode_), iconPath(iconPath_), showConsole(showConsole_), titlePosX(titlePosX_),
+              titlePosY(titlePosY_), versionPosX(versionPosX_), versionPosY(versionPosY_), statusPosX(statusPosX_),
+              statusPosY(statusPosY_), titleFontSizePercent(titleFontSizePercent_),
+              versionFontSizePercent(versionFontSizePercent_), statusFontSizePercent(statusFontSizePercent_),
+              requireAdmin(requireAdmin_) {}
     };
 
     static std::expected<PackageResult, QString> packageFromConfigFile(const QString &configPath,
@@ -172,7 +156,7 @@ public:
 class JarPackagerWindow final : public QMainWindow {
     Q_OBJECT
 
-public:
+  public:
     inline static QString softConfigName = "soft.config";
 
     explicit JarPackagerWindow(QWidget *parent = nullptr);
@@ -185,7 +169,7 @@ public:
     static JarPackagerWindow *instance; // 静态实例指针
     static bool openAndSelectFile(const QString &path);
 
-private slots:
+  private slots:
     void on_enablSplashCheckBox_stateChanged(int state);
 
     void on_jarBtn_clicked();
@@ -205,6 +189,8 @@ private slots:
     void on_loadExeBtn_clicked();
 
     void on_modifyExeBtn_clicked();
+
+    void on_exitExeEditBtn_clicked();
 
     void on_attachExeAction_triggered();
 
@@ -243,7 +229,7 @@ private slots:
     // 日志输出槽函数
     void appendLogMessage(const QString &message);
 
-protected:
+  protected:
     void closeEvent(QCloseEvent *event) override;
 
     void showEvent(QShowEvent *event) override;
@@ -252,7 +238,7 @@ protected:
 
     bool eventFilter(QObject *watched, QEvent *event) override;
 
-private:
+  private:
     void updateStatus(const QString &message) const;
 
     void loadPackageConfig(const QString &filePath);
@@ -269,10 +255,20 @@ private:
 
     void setupLogging() const; // 设置日志系统
 
-private:
+    [[nodiscard]] PackageConfig packageConfigFromUi() const;
+
+    void applyPackageConfigToUi(const PackageConfig &config, bool includeFileFields) const;
+
+    void setExeParameterEditMode(bool enabled);
+
+  private:
     Ui::JarPackagerWindow *ui;
     QString currentConfigPath;
     bool configChanged = false;
+    bool exeParameterEditMode = false;
+    std::optional<PackageConfig> suspendedPackageConfig;
+    QString suspendedConfigPath;
+    bool suspendedConfigChanged = false;
     QMap<int, QRadioButton *> modeMap;
     class QGraphicsScene *splashScene; // 预览场景
 };

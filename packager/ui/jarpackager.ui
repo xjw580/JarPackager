@@ -542,15 +542,21 @@ lParam: 0
                           </widget>
                          </item>
                          <item row="0" column="2">
-                          <widget class="QSpinBox" name="titlePosXSpinBox">
+                          <widget class="QDoubleSpinBox" name="titlePosXSpinBox">
+                           <property name="decimals">
+                            <number>2</number>
+                           </property>
                            <property name="minimum">
-                            <number>0</number>
+                            <double>0.000000000000000</double>
                            </property>
                            <property name="maximum">
-                            <number>100</number>
+                            <double>100.000000000000000</double>
+                           </property>
+                           <property name="singleStep">
+                            <double>0.500000000000000</double>
                            </property>
                            <property name="value">
-                            <number>50</number>
+                            <double>50.000000000000000</double>
                            </property>
                           </widget>
                          </item>
@@ -562,15 +568,21 @@ lParam: 0
                           </widget>
                          </item>
                          <item row="0" column="4">
-                          <widget class="QSpinBox" name="titlePosYSpinBox">
+                          <widget class="QDoubleSpinBox" name="titlePosYSpinBox">
+                           <property name="decimals">
+                            <number>2</number>
+                           </property>
                            <property name="minimum">
-                            <number>0</number>
+                            <double>0.000000000000000</double>
                            </property>
                            <property name="maximum">
-                            <number>100</number>
+                            <double>100.000000000000000</double>
+                           </property>
+                           <property name="singleStep">
+                            <double>0.500000000000000</double>
                            </property>
                            <property name="value">
-                            <number>33</number>
+                            <double>33.000000000000000</double>
                            </property>
                           </widget>
                          </item>
@@ -615,15 +627,21 @@ lParam: 0
                           </widget>
                          </item>
                          <item row="1" column="2">
-                          <widget class="QSpinBox" name="versionPosXSpinBox">
+                          <widget class="QDoubleSpinBox" name="versionPosXSpinBox">
+                           <property name="decimals">
+                            <number>2</number>
+                           </property>
                            <property name="minimum">
-                            <number>0</number>
+                            <double>0.000000000000000</double>
                            </property>
                            <property name="maximum">
-                            <number>100</number>
+                            <double>100.000000000000000</double>
+                           </property>
+                           <property name="singleStep">
+                            <double>0.500000000000000</double>
                            </property>
                            <property name="value">
-                            <number>50</number>
+                            <double>50.000000000000000</double>
                            </property>
                           </widget>
                          </item>
@@ -635,15 +653,21 @@ lParam: 0
                           </widget>
                          </item>
                          <item row="1" column="4">
-                          <widget class="QSpinBox" name="versionPosYSpinBox">
+                          <widget class="QDoubleSpinBox" name="versionPosYSpinBox">
+                           <property name="decimals">
+                            <number>2</number>
+                           </property>
                            <property name="minimum">
-                            <number>0</number>
+                            <double>0.000000000000000</double>
                            </property>
                            <property name="maximum">
-                            <number>100</number>
+                            <double>100.000000000000000</double>
+                           </property>
+                           <property name="singleStep">
+                            <double>0.500000000000000</double>
                            </property>
                            <property name="value">
-                            <number>45</number>
+                            <double>45.000000000000000</double>
                            </property>
                           </widget>
                          </item>
@@ -688,15 +712,21 @@ lParam: 0
                           </widget>
                          </item>
                          <item row="2" column="2">
-                          <widget class="QSpinBox" name="statusPosXSpinBox">
+                          <widget class="QDoubleSpinBox" name="statusPosXSpinBox">
+                           <property name="decimals">
+                            <number>2</number>
+                           </property>
                            <property name="minimum">
-                            <number>0</number>
+                            <double>0.000000000000000</double>
                            </property>
                            <property name="maximum">
-                            <number>100</number>
+                            <double>100.000000000000000</double>
+                           </property>
+                           <property name="singleStep">
+                            <double>0.500000000000000</double>
                            </property>
                            <property name="value">
-                            <number>5</number>
+                            <double>5.000000000000000</double>
                            </property>
                           </widget>
                          </item>
@@ -708,15 +738,21 @@ lParam: 0
                           </widget>
                          </item>
                          <item row="2" column="4">
-                          <widget class="QSpinBox" name="statusPosYSpinBox">
+                          <widget class="QDoubleSpinBox" name="statusPosYSpinBox">
+                           <property name="decimals">
+                            <number>2</number>
+                           </property>
                            <property name="minimum">
-                            <number>0</number>
+                            <double>0.000000000000000</double>
                            </property>
                            <property name="maximum">
-                            <number>100</number>
+                            <double>100.000000000000000</double>
+                           </property>
+                           <property name="singleStep">
+                            <double>0.500000000000000</double>
                            </property>
                            <property name="value">
-                            <number>85</number>
+                            <double>85.000000000000000</double>
                            </property>
                           </widget>
                          </item>
@@ -965,6 +1001,22 @@ lParam: 0
                     </property>
                     <property name="text">
                      <string>修改exe</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QPushButton" name="exitExeEditBtn">
+                    <property name="maximumSize">
+                     <size>
+                      <width>120</width>
+                      <height>16777215</height>
+                     </size>
+                    </property>
+                    <property name="text">
+                     <string>退出参数编辑</string>
+                    </property>
+                    <property name="visible">
+                     <bool>false</bool>
                     </property>
                    </widget>
                   </item>

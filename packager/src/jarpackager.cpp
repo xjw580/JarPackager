@@ -22,6 +22,7 @@ Description:
 #include <QMessageBox>
 #include <QProcess>
 #include <QProgressDialog>
+#include <QTemporaryFile>
 #include <QtCore/QDateTime>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
@@ -35,7 +36,6 @@ Description:
 #include <attach.h>
 #include <modify.h>
 
-
 #include "jarcommon.h"
 #include "ui_jarpackager.h"
 
@@ -47,6 +47,108 @@ static QMutex logMutex;
 static bool loggingEnabled = false;
 
 namespace {
+    struct ExeProperties {
+        bool showConsole;
+        bool requireAdmin;
+    };
+
+    std::expected<ExeProperties, QString> inspectExeProperties(const QString &path) {
+        PEModifier modifier(path.toStdWString());
+        if (const auto loaded = modifier.loadFile(); !loaded) {
+            return std::unexpected(QString::fromStdWString(loaded.error()));
+        }
+        const auto subsystem = modifier.getCurrentSubsystem();
+        if (!subsystem) {
+            return std::unexpected(QString::fromStdWString(subsystem.error()));
+        }
+        const auto executionLevel = modifier.getExecutionLevel();
+        if (!executionLevel) {
+            return std::unexpected(QString::fromStdWString(executionLevel.error()));
+        }
+        return ExeProperties{
+            .showConsole = subsystem.value() == IMAGE_SUBSYSTEM_WINDOWS_CUI,
+            .requireAdmin = executionLevel.value() == ExecutionLevel::RequireAdmin,
+        };
+    }
+
+    JarCommon::PackagedExeParameters packagedExeParametersFromConfig(const PackageConfig &config) {
+        std::vector<std::wstring> jvmArgs;
+        std::vector<std::wstring> programArgs;
+        jvmArgs.reserve(config.jvmArgs.size());
+        programArgs.reserve(config.programArgs.size());
+        for (const QString &argument : config.jvmArgs) {
+            jvmArgs.push_back(argument.toStdWString());
+        }
+        for (const QString &argument : config.programArgs) {
+            programArgs.push_back(argument.toStdWString());
+        }
+        return {
+            .splashShowProgress = config.splashShowProgress,
+            .splashShowProgressText = config.splashShowProgressText,
+            .launchTime = config.launchTime,
+            .javaVersion = static_cast<std::uint32_t>(config.javaVersion),
+            .mainClass = config.mainClass.toStdWString(),
+            .jvmArgs = std::move(jvmArgs),
+            .programArgs = std::move(programArgs),
+            .javaPath = config.javaPath.toStdWString(),
+            .jarExtractPath = config.jarExtractPath.toStdWString(),
+            .splashProgramName = config.splashProgramName.toStdWString(),
+            .splashProgramVersion = config.splashProgramVersion.toStdWString(),
+            .launchMode = config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM)
+                              ? JarCommon::LaunchMode::DirectJVM
+                              : JarCommon::LaunchMode::JavaExe,
+            .titlePosX = config.titlePosX,
+            .titlePosY = config.titlePosY,
+            .versionPosX = config.versionPosX,
+            .versionPosY = config.versionPosY,
+            .statusPosX = config.statusPosX,
+            .statusPosY = config.statusPosY,
+            .titleFontSizePercent = config.titleFontSizePercent,
+            .versionFontSizePercent = config.versionFontSizePercent,
+            .statusFontSizePercent = config.statusFontSizePercent,
+        };
+    }
+
+    PackageConfig packageConfigFromPackagedExe(const JarCommon::PackagedExeInfo &info, const ExeProperties &properties,
+                                               const QString &path) {
+        const auto &parameters = info.parameters;
+        PackageConfig config{};
+        config.enableSplash = info.hasSplashImage();
+        config.splashShowProgress = parameters.splashShowProgress;
+        config.splashShowProgressText = parameters.splashShowProgressText;
+        config.launchTime = parameters.launchTime;
+        config.javaVersion = parameters.javaVersion;
+        config.mainClass = QString::fromStdWString(parameters.mainClass);
+        for (const std::wstring &argument : parameters.jvmArgs) {
+            config.jvmArgs.append(QString::fromStdWString(argument));
+        }
+        for (const std::wstring &argument : parameters.programArgs) {
+            config.programArgs.append(QString::fromStdWString(argument));
+        }
+        config.javaPath = QString::fromStdWString(parameters.javaPath);
+        config.jarExtractPath = QString::fromStdWString(parameters.jarExtractPath);
+        config.splashProgramName = QString::fromStdWString(parameters.splashProgramName);
+        config.splashProgramVersion = QString::fromStdWString(parameters.splashProgramVersion);
+        config.launchMode = static_cast<int>(parameters.launchMode);
+        config.titlePosX = parameters.titlePosX;
+        config.titlePosY = parameters.titlePosY;
+        config.versionPosX = parameters.versionPosX;
+        config.versionPosY = parameters.versionPosY;
+        config.statusPosX = parameters.statusPosX;
+        config.statusPosY = parameters.statusPosY;
+        config.titleFontSizePercent = parameters.titleFontSizePercent;
+        config.versionFontSizePercent = parameters.versionFontSizePercent;
+        config.statusFontSizePercent = parameters.statusFontSizePercent;
+        config.showConsole = properties.showConsole;
+        config.requireAdmin = properties.requireAdmin;
+        config.externalExePath = path;
+        return config;
+    }
+
+    QString windowsErrorMessage(const DWORD errorCode) {
+        return QString::fromLocal8Bit(std::system_category().message(static_cast<int>(errorCode)));
+    }
+
     std::expected<PackageConfig, QString> loadPackageConfigFile(const QString &configPath) {
         QFile file(configPath);
         if (!file.open(QIODevice::ReadOnly)) {
@@ -79,7 +181,7 @@ namespace {
         QStringList filesToZip;
         filesToZip.append(config.outputPath);
 
-        for (const QString &path: zipPaths) {
+        for (const QString &path : zipPaths) {
             QString absolutePath;
             if (QDir::isAbsolutePath(path)) {
                 absolutePath = path;
@@ -103,7 +205,7 @@ namespace {
         }
 
         QStringList pathsEscaped;
-        for (const QString &path: filesToZip) {
+        for (const QString &path : filesToZip) {
             QString escaped = path;
             escaped.replace("'", "''");
             pathsEscaped.append("'" + escaped + "'");
@@ -112,15 +214,15 @@ namespace {
         QString zipPathEscaped = zipPath;
         zipPathEscaped.replace("'", "''");
         const QString psCommand = QString("Compress-Archive -Path %1 -DestinationPath '%2' -Force")
-                .arg(pathsEscaped.join(","), zipPathEscaped);
+                                      .arg(pathsEscaped.join(","), zipPathEscaped);
 
         QProcess psProcess;
         psProcess.start("powershell", QStringList() << "-NoProfile" << "-Command" << psCommand);
         psProcess.waitForFinished(180000);
 
         if (psProcess.exitCode() != 0) {
-            return std::unexpected(QString("创建压缩包失败: %1").arg(
-                QString::fromLocal8Bit(psProcess.readAllStandardError())));
+            return std::unexpected(
+                QString("创建压缩包失败: %1").arg(QString::fromLocal8Bit(psProcess.readAllStandardError())));
         }
 
         qInfo() << "压缩包创建成功: " << zipPath;
@@ -128,7 +230,7 @@ namespace {
         qInfo() << "已删除临时exe文件: " << config.outputPath;
         return zipPath;
     }
-}
+} // namespace
 
 QJsonObject PackageConfig::toJson() const {
     QJsonObject obj;
@@ -172,12 +274,12 @@ void PackageConfig::fromJson(const QJsonObject &obj) {
     outputPath = obj.value("outputPath").toString();
     QJsonArray jvmArray = obj["jvmArgs"].toArray();
     jvmArgs.clear();
-    for (const auto &value: jvmArray) {
+    for (const auto &value : jvmArray) {
         jvmArgs.append(value.toString());
     }
     QJsonArray progArray = obj["programArgs"].toArray();
     programArgs.clear();
-    for (const auto &value: progArray) {
+    for (const auto &value : progArray) {
         programArgs.append(value.toString());
     }
     javaPath = obj.value("javaPath").toString();
@@ -199,7 +301,7 @@ void PackageConfig::fromJson(const QJsonObject &obj) {
     enableZip = obj.value("enableZip").toBool(false);
     QJsonArray zipArray = obj["zipPaths"].toArray();
     zipPaths.clear();
-    for (const auto &value: zipArray) {
+    for (const auto &value : zipArray) {
         zipPaths.append(value.toString());
     }
     // 文本位置百分比
@@ -234,10 +336,9 @@ void SoftConfig::fromJson(const QJsonObject &obj) {
     lastTabIndex = obj["lastTabIndex"].toInt(0);
 }
 
-
 // Packager 实现
-std::expected<Packager::PackageResult, QString> Packager::packageFromConfigFile(
-    const QString &configPath, const QString &applicationFilePath) {
+std::expected<Packager::PackageResult, QString> Packager::packageFromConfigFile(const QString &configPath,
+                                                                                const QString &applicationFilePath) {
     auto config = loadPackageConfigFile(configPath);
     if (!config) {
         return std::unexpected(config.error());
@@ -245,8 +346,8 @@ std::expected<Packager::PackageResult, QString> Packager::packageFromConfigFile(
     return packageFromConfig(config.value(), applicationFilePath);
 }
 
-std::expected<Packager::PackageResult, QString> Packager::packageFromConfig(
-    const PackageConfig &config, const QString &applicationFilePath) {
+std::expected<Packager::PackageResult, QString> Packager::packageFromConfig(const PackageConfig &config,
+                                                                            const QString &applicationFilePath) {
     const QString jarPath = config.jarPath.trimmed();
     const QString outputPath = config.outputPath.trimmed();
     const JarCommon::LaunchMode launchMode = config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM)
@@ -259,8 +360,8 @@ std::expected<Packager::PackageResult, QString> Packager::packageFromConfig(
         return std::unexpected("请填写必要的路径信息（JAR路径、输出路径）");
     }
 
-    if (launchMode == JarCommon::LaunchMode::DirectJVM && (
-            config.mainClass.trimmed().isEmpty() || config.javaVersion == 0)) {
+    if (launchMode == JarCommon::LaunchMode::DirectJVM &&
+        (config.mainClass.trimmed().isEmpty() || config.javaVersion == 0)) {
         return std::unexpected("DirectJVM模式需要填写主类和Java版本");
     }
 
@@ -275,8 +376,8 @@ std::expected<Packager::PackageResult, QString> Packager::packageFromConfig(
 
     const auto readAttachRes = Attach::readAttachedExe(applicationFilePath.toStdWString());
     if (!readAttachRes) {
-        return std::unexpected(QString("获取当前程序的附加exe失败: %1")
-            .arg(QString::fromStdWString(readAttachRes.error())));
+        return std::unexpected(
+            QString("获取当前程序的附加exe失败: %1").arg(QString::fromStdWString(readAttachRes.error())));
     }
 
     const auto &exeBytes = readAttachRes.value();
@@ -338,15 +439,6 @@ std::expected<bool, QString> Packager::packageJar(const Config &config) {
     const QByteArray jarData = jarFile.readAll();
     jarFile.close();
 
-    // 准备字符串数据
-    const QByteArray mainClassBytes = config.mainClass.toUtf8();
-    const QByteArray jvmArgsBytes = config.jvmArgs.join('\n').toUtf8();
-    const QByteArray programArgsBytes = config.programArgs.join('\n').toUtf8();
-    const QByteArray javaPathBytes = config.javaPath.toUtf8();
-    const QByteArray jarExtractPathBytes = config.jarExtractPath.toUtf8();
-    const QByteArray splashProgramNameBytes = config.splashProgramName.toUtf8();
-    const QByteArray splashProgramVersionBytes = config.splashProgramVersion.toUtf8();
-
     // 写入输出文件
     QFile outFile(config.outputPath);
     if (!outFile.open(QIODevice::WriteOnly)) {
@@ -385,103 +477,96 @@ std::expected<bool, QString> Packager::packageJar(const Config &config) {
     }
     // 写入图片数据
     outFile.write(pngData);
-    // 写入字符串数据
-    outFile.write(mainClassBytes);
-    outFile.write(jvmArgsBytes);
-    outFile.write(programArgsBytes);
-    outFile.write(javaPathBytes);
-    outFile.write(jarExtractPathBytes);
-    outFile.write(splashProgramNameBytes);
-    outFile.write(splashProgramVersionBytes);
-
     const auto now = std::chrono::system_clock::now();
     const auto duration = now.time_since_epoch();
     const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
 
-    // 创建Footer结构
-    const JarCommon::JarFooter footer{
-        JarCommon::JAR_MAGIC,
-        static_cast<unsigned long long>(exeSize),
-        static_cast<unsigned long long>(jarData.size()),
-        static_cast<unsigned long long>(pngData.size()),
-        config.splashShowProgress,
-        config.splashShowProgressText,
-        config.launchTime,
-        static_cast<unsigned long long>(timestamp),
-        config.javaVersion,
-        static_cast<unsigned int>(mainClassBytes.size()),
-        static_cast<unsigned int>(jvmArgsBytes.size()),
-        static_cast<unsigned int>(programArgsBytes.size()),
-        static_cast<unsigned int>(javaPathBytes.size()),
-        static_cast<unsigned int>(jarExtractPathBytes.size()),
-        static_cast<unsigned int>(splashProgramNameBytes.size()),
-        static_cast<unsigned int>(splashProgramVersionBytes.size()),
-        config.launchMode,
-        config.titlePosX,
-        config.titlePosY,
-        config.versionPosX,
-        config.versionPosY,
-        config.statusPosX,
-        config.statusPosY,
-        config.titleFontSizePercent,
-        config.versionFontSizePercent,
-        config.statusFontSizePercent,
+    std::vector<std::wstring> jvmArgs;
+    std::vector<std::wstring> programArgs;
+    jvmArgs.reserve(config.jvmArgs.size());
+    programArgs.reserve(config.programArgs.size());
+    for (const QString &argument : config.jvmArgs) {
+        jvmArgs.push_back(argument.toStdWString());
+    }
+    for (const QString &argument : config.programArgs) {
+        programArgs.push_back(argument.toStdWString());
+    }
+    const JarCommon::PackagedExeLayout layout{
+        .jarOffset = static_cast<std::uint64_t>(exeSize),
+        .jarSize = static_cast<std::uint64_t>(jarData.size()),
+        .splashImageSize = static_cast<std::uint64_t>(pngData.size()),
+        .timestamp = static_cast<std::uint64_t>(timestamp),
     };
-
-    // 写入Footer结构体
-    outFile.write(reinterpret_cast<const char *>(&footer), sizeof(JarCommon::JarFooter));
+    const JarCommon::PackagedExeParameters parameters{
+        .splashShowProgress = config.splashShowProgress,
+        .splashShowProgressText = config.splashShowProgressText,
+        .launchTime = config.launchTime,
+        .javaVersion = config.javaVersion,
+        .mainClass = config.mainClass.toStdWString(),
+        .jvmArgs = std::move(jvmArgs),
+        .programArgs = std::move(programArgs),
+        .javaPath = config.javaPath.toStdWString(),
+        .jarExtractPath = config.jarExtractPath.toStdWString(),
+        .splashProgramName = config.splashProgramName.toStdWString(),
+        .splashProgramVersion = config.splashProgramVersion.toStdWString(),
+        .launchMode = config.launchMode,
+        .titlePosX = config.titlePosX,
+        .titlePosY = config.titlePosY,
+        .versionPosX = config.versionPosX,
+        .versionPosY = config.versionPosY,
+        .statusPosX = config.statusPosX,
+        .statusPosY = config.statusPosY,
+        .titleFontSizePercent = config.titleFontSizePercent,
+        .versionFontSizePercent = config.versionFontSizePercent,
+        .statusFontSizePercent = config.statusFontSizePercent,
+    };
+    const auto trailer = JarCommon::encodePackagedExeTrailer(layout, parameters);
+    if (!trailer) {
+        return std::unexpected(QString::fromStdWString(trailer.error()));
+    }
+    if (outFile.write(reinterpret_cast<const char *>(trailer->data()), static_cast<qint64>(trailer->size())) !=
+        static_cast<qint64>(trailer->size())) {
+        return std::unexpected(QString("写入 EXE 参数失败: %1").arg(outFile.errorString()));
+    }
 
     outFile.close();
     return true;
 }
 
 std::expected<bool, QString> Packager::extractJarInfo(const QString &jarPath, PackageConfig &jarInfo) {
-    QFile file(jarPath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return std::unexpected{QString("无法打开文件: %1").arg(file.errorString())};
+    const auto result = JarCommon::readPackagedExe(jarPath.toStdWString());
+    if (!result) {
+        return std::unexpected(QString::fromStdWString(result.error()));
     }
-
-    const qint64 fileSize = file.size();
-    if (fileSize < sizeof(JarCommon::JarFooter)) {
-        return std::unexpected{"文件太小，不包含有效的JAR信息"};
+    const auto &parameters = result->parameters;
+    jarInfo.enableSplash = result->hasSplashImage();
+    jarInfo.splashShowProgress = parameters.splashShowProgress;
+    jarInfo.splashShowProgressText = parameters.splashShowProgressText;
+    jarInfo.launchTime = parameters.launchTime;
+    jarInfo.javaVersion = parameters.javaVersion;
+    jarInfo.mainClass = QString::fromStdWString(parameters.mainClass);
+    jarInfo.jvmArgs.clear();
+    jarInfo.programArgs.clear();
+    for (const std::wstring &argument : parameters.jvmArgs) {
+        jarInfo.jvmArgs.append(QString::fromStdWString(argument));
     }
-
-    // 读取Footer结构体
-    file.seek(fileSize - sizeof(JarCommon::JarFooter));
-    JarCommon::JarFooter footer{};
-    if (file.read(reinterpret_cast<char *>(&footer), sizeof(JarCommon::JarFooter)) != sizeof(JarCommon::JarFooter)) {
-        return std::unexpected{"读取Footer失败"};
+    for (const std::wstring &argument : parameters.programArgs) {
+        jarInfo.programArgs.append(QString::fromStdWString(argument));
     }
-
-    // 验证魔数
-    if (footer.magic != JarCommon::JAR_MAGIC) {
-        return std::unexpected{QString("无效的魔数: 0x%1").arg(footer.magic, 8, 16, QChar('0'))};
-    }
-
-    // 计算字符串数据的位置
-    const qint64 stringsOffset = fileSize - sizeof(JarCommon::JarFooter) - footer.mainClassLength -
-                                 footer.jvmArgsLength - footer.programArgsLength - footer.javaPathLength -
-                                 footer.jarExtractPathLength;
-
-    file.seek(stringsOffset);
-
-    // 读取字符串数据
-    const QByteArray mainClassData = file.read(footer.mainClassLength);
-    const QByteArray jvmArgsData = file.read(footer.jvmArgsLength);
-    const QByteArray programArgsData = file.read(footer.programArgsLength);
-    const QByteArray javaPathData = file.read(footer.javaPathLength);
-    const QByteArray jarExtractPathData = file.read(footer.jarExtractPathLength);
-
-    file.close();
-
-    // 填充JarInfo
-    jarInfo.javaVersion = footer.javaVersion;
-    jarInfo.mainClass = QString::fromUtf8(mainClassData);
-    jarInfo.jvmArgs = QString::fromUtf8(jvmArgsData).split('\n', Qt::SkipEmptyParts);
-    jarInfo.programArgs = QString::fromUtf8(programArgsData).split('\n', Qt::SkipEmptyParts);
-    jarInfo.javaPath = QString::fromUtf8(javaPathData);
-    jarInfo.jarExtractPath = QString::fromUtf8(jarExtractPathData);
-    jarInfo.launchMode = static_cast<int>(footer.launchMode);
+    jarInfo.javaPath = QString::fromStdWString(parameters.javaPath);
+    jarInfo.jarExtractPath = QString::fromStdWString(parameters.jarExtractPath);
+    jarInfo.splashProgramName = QString::fromStdWString(parameters.splashProgramName);
+    jarInfo.splashProgramVersion = QString::fromStdWString(parameters.splashProgramVersion);
+    jarInfo.launchMode = static_cast<int>(parameters.launchMode);
+    jarInfo.titlePosX = parameters.titlePosX;
+    jarInfo.titlePosY = parameters.titlePosY;
+    jarInfo.versionPosX = parameters.versionPosX;
+    jarInfo.versionPosY = parameters.versionPosY;
+    jarInfo.statusPosX = parameters.statusPosX;
+    jarInfo.statusPosY = parameters.statusPosY;
+    jarInfo.titleFontSizePercent = parameters.titleFontSizePercent;
+    jarInfo.versionFontSizePercent = parameters.versionFontSizePercent;
+    jarInfo.statusFontSizePercent = parameters.statusFontSizePercent;
 
     return true;
 }
@@ -496,7 +581,9 @@ std::expected<bool, QString> Packager::modifyExe(const QString &exePath, const Q
 
     const auto exePathW = exePath.toStdWString();
     PEModifier modifier(exePathW);
-    modifier.loadFile();
+    if (const auto loaded = modifier.loadFile(); !loaded) {
+        return std::unexpected{QString::fromStdWString(loaded.error())};
+    }
 
     if (const auto &res = modifier.getExecutionLevel(); res) {
         if (requireAdmin && res.value() == ExecutionLevel::AsInvoker) {
@@ -562,7 +649,7 @@ JarPackagerWindow::JarPackagerWindow(QWidget *parent) : QMainWindow(parent), ui(
     // 初始化java版本
     const auto &versionMap = JarCommon::JAVA_VERSION_MAP;
     QStringList keys;
-    for (const auto &key: versionMap | std::views::keys) {
+    for (const auto &key : versionMap | std::views::keys) {
         keys.append(QString::fromStdString(key));
     }
 
@@ -576,12 +663,12 @@ JarPackagerWindow::JarPackagerWindow(QWidget *parent) : QMainWindow(parent), ui(
     connect(ui->splashImageEdit, &QLineEdit::textChanged, this, &JarPackagerWindow::updateSplashPreview);
     connect(ui->splashNameEdit, &QLineEdit::textChanged, this, &JarPackagerWindow::updateSplashPreview);
     connect(ui->splashVersionEdit, &QLineEdit::textChanged, this, &JarPackagerWindow::updateSplashPreview);
-    connect(ui->titlePosXSpinBox, &QSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
-    connect(ui->titlePosYSpinBox, &QSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
-    connect(ui->versionPosXSpinBox, &QSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
-    connect(ui->versionPosYSpinBox, &QSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
-    connect(ui->statusPosXSpinBox, &QSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
-    connect(ui->statusPosYSpinBox, &QSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
+    connect(ui->titlePosXSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
+    connect(ui->titlePosYSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
+    connect(ui->versionPosXSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
+    connect(ui->versionPosYSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
+    connect(ui->statusPosXSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
+    connect(ui->statusPosYSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
     connect(ui->titleFontSizeSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
     connect(ui->versionFontSizeSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
     connect(ui->statusFontSizeSpinBox, &QDoubleSpinBox::valueChanged, this, &JarPackagerWindow::updateSplashPreview);
@@ -690,21 +777,21 @@ void JarPackagerWindow::messageHandler(QtMsgType type, const QMessageLogContext 
 
     QString typeStr;
     switch (type) {
-        case QtDebugMsg:
-            typeStr = "[DEBUG]";
-            break;
-        case QtInfoMsg:
-            typeStr = "[INFO]";
-            break;
-        case QtWarningMsg:
-            typeStr = "[WARN]";
-            break;
-        case QtCriticalMsg:
-            typeStr = "[ERROR]";
-            break;
-        case QtFatalMsg:
-            typeStr = "[FATAL]";
-            break;
+    case QtDebugMsg:
+        typeStr = "[DEBUG]";
+        break;
+    case QtInfoMsg:
+        typeStr = "[INFO]";
+        break;
+    case QtWarningMsg:
+        typeStr = "[WARN]";
+        break;
+    case QtCriticalMsg:
+        typeStr = "[ERROR]";
+        break;
+    case QtFatalMsg:
+        typeStr = "[FATAL]";
+        break;
     }
 
     QString timestamp = QDateTime::currentDateTime().toString("hh:mm:ss");
@@ -761,7 +848,7 @@ bool JarPackagerWindow::openAndSelectFile(const QString &path) {
 
 void JarPackagerWindow::on_enablSplashCheckBox_stateChanged(const int state) {
     const auto disable = state != Qt::Checked;
-    for (auto *child: ui->splashImageContentWidget->findChildren<QWidget *>()) {
+    for (auto *child : ui->splashImageContentWidget->findChildren<QWidget *>()) {
         child->setDisabled(disable);
     }
 }
@@ -775,7 +862,7 @@ void JarPackagerWindow::on_jarBtn_clicked() {
 
 void JarPackagerWindow::on_outBtn_clicked() {
     const QString &out_file =
-            QFileDialog::getSaveFileName(this, "选择输出文件", "", "可执行文件 (*.exe);;可执行文件 (*.exe)");
+        QFileDialog::getSaveFileName(this, "选择输出文件", "", "可执行文件 (*.exe);;可执行文件 (*.exe)");
     if (!out_file.isEmpty()) {
         ui->outEdit->setText(out_file);
     }
@@ -822,52 +909,7 @@ void JarPackagerWindow::on_saveConfigBtn_clicked() { on_actionSaveConfig_trigger
 void JarPackagerWindow::on_saveConfigAsBtn_clicked() { on_actionSaveConfigAs_triggered(); }
 
 void JarPackagerWindow::on_packageBtn_clicked() {
-    PackageConfig config{};
-    config.jarPath = ui->jarEdit->text().trimmed();
-    config.outputPath = ui->outEdit->text().trimmed();
-    config.jvmArgs = ui->jvmArgsEdit->text().split(";", Qt::SkipEmptyParts);
-    config.programArgs = ui->progArgsEdit->text().split(";", Qt::SkipEmptyParts);
-    for (QString &arg: config.jvmArgs) {
-        arg = arg.trimmed();
-    }
-    for (QString &arg: config.programArgs) {
-        arg = arg.trimmed();
-    }
-    config.javaPath = ui->javaPathEdit->text().trimmed();
-    config.jarExtractPath = ui->jarExtractPathEdit->text().trimmed();
-    config.launchMode = static_cast<int>(ui->modeJvm->isChecked()
-                                             ? JarCommon::LaunchMode::DirectJVM
-                                             : JarCommon::LaunchMode::JavaExe);
-    if (const auto &javaVersion = ui->javaVersionComboBox->currentText(); !javaVersion.isEmpty()) {
-        if (const std::string &ver = javaVersion.toStdString(); JarCommon::JAVA_VERSION_MAP.contains(ver)) {
-            config.javaVersion = JarCommon::JAVA_VERSION_MAP.at(ver);
-        }
-    }
-    config.mainClass = ui->mainClassEdit->text().trimmed();
-    config.enableSplash = ui->enablSplashCheckBox->isChecked();
-    config.splashImagePath = ui->splashImageEdit->text().trimmed();
-    config.splashShowProgress = ui->splashShowProgressCheckBox->isChecked();
-    config.splashShowProgressText = ui->splashShowProgresstTextCheckBox->isChecked();
-    config.launchTime = ui->launchTimeEdit->text().trimmed().toInt();
-    config.splashProgramName = ui->splashNameEdit->text().trimmed();
-    config.splashProgramVersion = ui->splashVersionEdit->text().trimmed();
-    config.iconPath = ui->iconPathEdit->text().trimmed();
-    config.showConsole = ui->showConsoleCheckBox->isChecked();
-    config.requireAdmin = ui->requireAdminCheckBox->isChecked();
-    config.enableZip = ui->enableZipCheckBox->isChecked();
-    for (int i = 0; i < ui->zipPathsListWidget->count(); ++i) {
-        config.zipPaths.append(ui->zipPathsListWidget->item(i)->text());
-    }
-    config.externalExePath = ui->externalExePathEdit->text().trimmed();
-    config.titlePosX = static_cast<float>(ui->titlePosXSpinBox->value());
-    config.titlePosY = static_cast<float>(ui->titlePosYSpinBox->value());
-    config.versionPosX = static_cast<float>(ui->versionPosXSpinBox->value());
-    config.versionPosY = static_cast<float>(ui->versionPosYSpinBox->value());
-    config.statusPosX = static_cast<float>(ui->statusPosXSpinBox->value());
-    config.statusPosY = static_cast<float>(ui->statusPosYSpinBox->value());
-    config.titleFontSizePercent = static_cast<float>(ui->titleFontSizeSpinBox->value());
-    config.versionFontSizePercent = static_cast<float>(ui->versionFontSizeSpinBox->value());
-    config.statusFontSizePercent = static_cast<float>(ui->statusFontSizeSpinBox->value());
+    PackageConfig config = packageConfigFromUi();
 
     updateStatus("正在打包...");
     auto configP = std::make_shared<PackageConfig>(std::move(config));
@@ -921,30 +963,154 @@ void JarPackagerWindow::on_packageBtn_clicked() {
 
 void JarPackagerWindow::on_loadExeBtn_clicked() {
     const QString exePath = QFileDialog::getOpenFileName(
-        this, "选择EXE文件", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
-        "可执行文件 (*.exe)");
-    if (!exePath.isEmpty()) {
-        ui->externalExePathEdit->setText(exePath);
+        this, "选择EXE文件", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation), "可执行文件 (*.exe)");
+    if (exePath.isEmpty()) {
+        return;
     }
+
+    const auto packagedExe = JarCommon::readPackagedExe(std::filesystem::path(exePath.toStdWString()));
+    if (!packagedExe) {
+        const QString error = QString::fromStdWString(packagedExe.error());
+        qWarning() << "读取EXE参数失败," << error;
+        QMessageBox::critical(this, "读取EXE参数失败", error);
+        return;
+    }
+    const auto exeProperties = inspectExeProperties(exePath);
+    if (!exeProperties) {
+        qWarning() << "读取EXE属性失败," << exeProperties.error();
+        QMessageBox::critical(this, "读取EXE属性失败", exeProperties.error());
+        return;
+    }
+
+    if (!exeParameterEditMode) {
+        suspendedPackageConfig = packageConfigFromUi();
+        suspendedConfigPath = currentConfigPath;
+        suspendedConfigChanged = configChanged;
+    }
+
+    const PackageConfig config = packageConfigFromPackagedExe(packagedExe.value(), exeProperties.value(), exePath);
+    applyPackageConfigToUi(config, false);
+    setExeParameterEditMode(true);
+    updateStatus(QString("已加载EXE参数: %1").arg(QFileInfo(exePath).fileName()));
+    qInfo() << "已加载EXE参数," << exePath;
 }
 
 void JarPackagerWindow::on_modifyExeBtn_clicked() {
-    if (const QString externalExePath = ui->externalExePathEdit->text().trimmed(); !externalExePath.isEmpty()) {
-        const QString iconPath = ui->iconPathEdit->text().trimmed();
-        const auto showConsole = ui->showConsoleCheckBox->checkState() == Qt::CheckState::Checked;
-        const auto requireAdmin = ui->requireAdminCheckBox->checkState() == Qt::CheckState::Checked;
-        if (auto res = Packager::modifyExe(externalExePath, iconPath, showConsole, requireAdmin); res) {
+    const QString externalExePath = ui->externalExePathEdit->text().trimmed();
+    if (externalExePath.isEmpty()) {
+        QMessageBox::warning(this, "未选择EXE", "请先选择需要修改的EXE文件");
+        return;
+    }
+
+    const PackageConfig config = packageConfigFromUi();
+    if (!exeParameterEditMode) {
+        if (auto res = Packager::modifyExe(externalExePath, config.iconPath, config.showConsole, config.requireAdmin);
+            res) {
             qInfo() << "修改exe成功";
             const int ret =
-                    QMessageBox::question(this, "修改exe成功", "是否打开目录？", QMessageBox::Yes | QMessageBox::No);
+                QMessageBox::question(this, "修改exe成功", "是否打开目录？", QMessageBox::Yes | QMessageBox::No);
             if (ret == QMessageBox::Yes) {
                 openAndSelectFile(externalExePath);
             }
         } else {
-            qWarning() << "修改exe失败, " << res.error();
+            qWarning() << "修改exe失败," << res.error();
             QMessageBox::critical(this, "修改exe失败", res.error());
         }
+        return;
     }
+
+    if (config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM) &&
+        (config.mainClass.isEmpty() || config.javaVersion == 0)) {
+        QMessageBox::warning(this, "参数不完整", "DirectJVM模式需要填写主类和Java版本");
+        return;
+    }
+
+    const QFileInfo sourceInfo(externalExePath);
+    const QString suggestedPath = sourceInfo.dir().filePath(sourceInfo.completeBaseName() + "_modified.exe");
+    QString destinationPath =
+        QFileDialog::getSaveFileName(this, "保存修改后的EXE", suggestedPath, "可执行文件 (*.exe)");
+    if (destinationPath.isEmpty()) {
+        return;
+    }
+    if (QFileInfo(destinationPath).suffix().isEmpty()) {
+        destinationPath += ".exe";
+    }
+
+    const QFileInfo destinationInfo(destinationPath);
+    QTemporaryFile temporaryFile(destinationInfo.dir().filePath("." + destinationInfo.fileName() + ".XXXXXX.tmp"));
+    temporaryFile.setAutoRemove(false);
+    if (!temporaryFile.open()) {
+        QMessageBox::critical(this, "保存EXE参数失败",
+                              QString("无法在目标目录创建临时文件: %1").arg(temporaryFile.errorString()));
+        return;
+    }
+    const QString temporaryPath = temporaryFile.fileName();
+    temporaryFile.close();
+
+    const auto parameters = packagedExeParametersFromConfig(config);
+    if (const auto rewritten =
+            JarCommon::rewritePackagedExeParameters(std::filesystem::path(externalExePath.toStdWString()),
+                                                    std::filesystem::path(temporaryPath.toStdWString()), parameters);
+        !rewritten) {
+        QFile::remove(temporaryPath);
+        const QString error = QString::fromStdWString(rewritten.error());
+        qWarning() << "重写EXE参数失败," << error;
+        QMessageBox::critical(this, "保存EXE参数失败", error);
+        return;
+    }
+    if (const auto modified = Packager::modifyExe(temporaryPath, QString(), config.showConsole, config.requireAdmin);
+        !modified) {
+        QFile::remove(temporaryPath);
+        qWarning() << "修改EXE属性失败," << modified.error();
+        QMessageBox::critical(this, "保存EXE参数失败", modified.error());
+        return;
+    }
+
+    const auto verification = JarCommon::readPackagedExe(std::filesystem::path(temporaryPath.toStdWString()));
+    if (!verification || verification->parameters != parameters) {
+        QFile::remove(temporaryPath);
+        const QString error =
+            verification ? QString("写回后的参数校验不一致") : QString::fromStdWString(verification.error());
+        qWarning() << "校验EXE参数失败," << error;
+        QMessageBox::critical(this, "保存EXE参数失败", error);
+        return;
+    }
+
+    if (!MoveFileExW(reinterpret_cast<LPCWSTR>(temporaryPath.utf16()),
+                     reinterpret_cast<LPCWSTR>(destinationPath.utf16()),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD errorCode = GetLastError();
+        QFile::remove(temporaryPath);
+        const QString error = QString("替换目标文件失败: %1").arg(windowsErrorMessage(errorCode));
+        qWarning() << error;
+        QMessageBox::critical(this, "保存EXE参数失败", error);
+        return;
+    }
+
+    ui->externalExePathEdit->setText(destinationPath);
+    updateStatus(QString("已保存EXE参数: %1").arg(destinationInfo.fileName()));
+    qInfo() << "EXE参数保存成功," << destinationPath;
+    const int ret =
+        QMessageBox::question(this, "保存EXE参数成功", "是否打开目录？", QMessageBox::Yes | QMessageBox::No);
+    if (ret == QMessageBox::Yes) {
+        openAndSelectFile(destinationPath);
+    }
+}
+
+void JarPackagerWindow::on_exitExeEditBtn_clicked() {
+    if (!exeParameterEditMode) {
+        return;
+    }
+
+    setExeParameterEditMode(false);
+    if (suspendedPackageConfig) {
+        applyPackageConfigToUi(suspendedPackageConfig.value(), true);
+    }
+    currentConfigPath = suspendedConfigPath;
+    configChanged = suspendedConfigChanged;
+    suspendedPackageConfig.reset();
+    suspendedConfigPath.clear();
+    updateStatus("已退出EXE参数编辑");
 }
 
 void JarPackagerWindow::on_attachExeAction_triggered() {
@@ -964,7 +1130,7 @@ void JarPackagerWindow::on_attachExeAction_triggered() {
             qInfo() << "完成生成附加 EXE:" << outPath;
 
             const int ret =
-                    QMessageBox::question(this, "附加完成", "是否重启为新的exe？", QMessageBox::Yes | QMessageBox::No);
+                QMessageBox::question(this, "附加完成", "是否重启为新的exe？", QMessageBox::Yes | QMessageBox::No);
             if (ret == QMessageBox::Yes) {
                 QProcess::startDetached(outPath);
                 close();
@@ -985,7 +1151,7 @@ void JarPackagerWindow::resizeEvent(QResizeEvent *event) {
 
 void JarPackagerWindow::on_splashImageBtn_clicked() {
     QStringList formats;
-    for (const QByteArray &fmt: QImageReader::supportedImageFormats())
+    for (const QByteArray &fmt : QImageReader::supportedImageFormats())
         formats << "*." + QString(fmt);
 
     const QString filter = "图片文件 (" + formats.join(" ") + ")";
@@ -1007,7 +1173,6 @@ void JarPackagerWindow::on_iconBtn_clicked() {
     }
 }
 
-
 void JarPackagerWindow::on_modeButtonGroup_idToggled(const int id, const bool checked) {
     if (!checked)
         return;
@@ -1020,7 +1185,7 @@ void JarPackagerWindow::on_modeButtonGroup_idToggled(const int id, const bool ch
 
 void JarPackagerWindow::on_enableZipCheckBox_stateChanged(const int state) {
     const auto disable = state != Qt::Checked;
-    for (auto *child: ui->zipContentWidget->findChildren<QWidget *>()) {
+    for (auto *child : ui->zipContentWidget->findChildren<QWidget *>()) {
         child->setDisabled(disable);
     }
 }
@@ -1043,7 +1208,7 @@ void JarPackagerWindow::on_zipAddPathBtn_clicked() {
 
 void JarPackagerWindow::on_zipRemovePathBtn_clicked() {
     const auto selectedItems = ui->zipPathsListWidget->selectedItems();
-    for (auto *item: selectedItems) {
+    for (auto *item : selectedItems) {
         qInfo() << "删除路径: " << item->text();
         delete item;
     }
@@ -1080,8 +1245,7 @@ void JarPackagerWindow::on_zipBrowseDirBtn_clicked() {
 
 void JarPackagerWindow::on_actionLoadConfig_triggered() {
     const QString fileName = QFileDialog::getOpenFileName(
-        this, "选择配置文件", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
-        "JSON配置 (*.json)");
+        this, "选择配置文件", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation), "JSON配置 (*.json)");
     if (!fileName.isEmpty()) {
         loadPackageConfig(fileName);
         saveSoftConfig(QDir::current().filePath(softConfigName));
@@ -1093,7 +1257,7 @@ void JarPackagerWindow::on_actionSaveConfig_triggered() {
     if (currentConfigPath.isEmpty()) {
         fileName = QFileDialog::getSaveFileName(this, "保存配置文件",
                                                 QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) +
-                                                "/jarpackager_config.json",
+                                                    "/jarpackager_config.json",
                                                 "JSON配置 (*.json)");
     } else {
         fileName = currentConfigPath;
@@ -1106,13 +1270,12 @@ void JarPackagerWindow::on_actionSaveConfig_triggered() {
 }
 
 void JarPackagerWindow::on_actionSaveConfigAs_triggered() {
-    QString fileName = QFileDialog::getSaveFileName(this, "另存为配置文件",
-                                                    currentConfigPath.isEmpty()
-                                                        ? QStandardPaths::writableLocation(
-                                                              QStandardPaths::DocumentsLocation) +
-                                                          "/jarpackager_config.json"
-                                                        : currentConfigPath,
-                                                    "JSON配置 (*.json)");
+    QString fileName = QFileDialog::getSaveFileName(
+        this, "另存为配置文件",
+        currentConfigPath.isEmpty()
+            ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/jarpackager_config.json"
+            : currentConfigPath,
+        "JSON配置 (*.json)");
 
     if (!fileName.isEmpty()) {
         savePackageConfig(fileName);
@@ -1173,6 +1336,125 @@ void JarPackagerWindow::showEvent(QShowEvent *event) {
 
 void JarPackagerWindow::updateStatus(const QString &message) const { ui->statusbar->showMessage(message); }
 
+PackageConfig JarPackagerWindow::packageConfigFromUi() const {
+    PackageConfig config{};
+    config.jarPath = ui->jarEdit->text().trimmed();
+    config.outputPath = ui->outEdit->text().trimmed();
+    config.jvmArgs = ui->jvmArgsEdit->text().split(";", Qt::SkipEmptyParts);
+    config.programArgs = ui->progArgsEdit->text().split(";", Qt::SkipEmptyParts);
+    for (QString &argument : config.jvmArgs) {
+        argument = argument.trimmed();
+    }
+    for (QString &argument : config.programArgs) {
+        argument = argument.trimmed();
+    }
+    config.javaPath = ui->javaPathEdit->text().trimmed();
+    config.jarExtractPath = ui->jarExtractPathEdit->text().trimmed();
+    config.launchMode =
+        static_cast<int>(ui->modeJvm->isChecked() ? JarCommon::LaunchMode::DirectJVM : JarCommon::LaunchMode::JavaExe);
+    if (const std::string version = ui->javaVersionComboBox->currentText().toStdString();
+        JarCommon::JAVA_VERSION_MAP.contains(version)) {
+        config.javaVersion = JarCommon::JAVA_VERSION_MAP.at(version);
+    }
+    config.mainClass = ui->mainClassEdit->text().trimmed();
+    config.enableSplash = ui->enablSplashCheckBox->isChecked();
+    config.splashImagePath = ui->splashImageEdit->text().trimmed();
+    config.splashShowProgress = ui->splashShowProgressCheckBox->isChecked();
+    config.splashShowProgressText = ui->splashShowProgresstTextCheckBox->isChecked();
+    config.launchTime = ui->launchTimeEdit->text().trimmed().toInt();
+    config.splashProgramName = ui->splashNameEdit->text().trimmed();
+    config.splashProgramVersion = ui->splashVersionEdit->text().trimmed();
+    config.iconPath = ui->iconPathEdit->text().trimmed();
+    config.showConsole = ui->showConsoleCheckBox->isChecked();
+    config.requireAdmin = ui->requireAdminCheckBox->isChecked();
+    config.externalExePath = ui->externalExePathEdit->text().trimmed();
+    config.enableZip = ui->enableZipCheckBox->isChecked();
+    for (int index = 0; index < ui->zipPathsListWidget->count(); ++index) {
+        config.zipPaths.append(ui->zipPathsListWidget->item(index)->text());
+    }
+    config.titlePosX = static_cast<float>(ui->titlePosXSpinBox->value());
+    config.titlePosY = static_cast<float>(ui->titlePosYSpinBox->value());
+    config.versionPosX = static_cast<float>(ui->versionPosXSpinBox->value());
+    config.versionPosY = static_cast<float>(ui->versionPosYSpinBox->value());
+    config.statusPosX = static_cast<float>(ui->statusPosXSpinBox->value());
+    config.statusPosY = static_cast<float>(ui->statusPosYSpinBox->value());
+    config.titleFontSizePercent = static_cast<float>(ui->titleFontSizeSpinBox->value());
+    config.versionFontSizePercent = static_cast<float>(ui->versionFontSizeSpinBox->value());
+    config.statusFontSizePercent = static_cast<float>(ui->statusFontSizeSpinBox->value());
+    return config;
+}
+
+void JarPackagerWindow::applyPackageConfigToUi(const PackageConfig &config, const bool includeFileFields) const {
+    if (includeFileFields) {
+        ui->jarEdit->setText(config.jarPath);
+        ui->outEdit->setText(config.outputPath);
+        ui->splashImageEdit->setText(config.splashImagePath);
+        ui->iconPathEdit->setText(config.iconPath);
+        ui->enableZipCheckBox->setChecked(config.enableZip);
+        ui->zipPathsListWidget->clear();
+        for (const QString &path : config.zipPaths) {
+            ui->zipPathsListWidget->addItem(path);
+        }
+    }
+    ui->jvmArgsEdit->setText(config.jvmArgs.join(";"));
+    ui->progArgsEdit->setText(config.programArgs.join(";"));
+    ui->javaPathEdit->setText(config.javaPath);
+    ui->jarExtractPathEdit->setText(config.jarExtractPath);
+    if (config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM)) {
+        ui->modeJvm->setChecked(true);
+    } else {
+        ui->modeJava->setChecked(true);
+    }
+    ui->javaVersionComboBox->setCurrentIndex(-1);
+    for (const auto &[version, code] : JarCommon::JAVA_VERSION_MAP) {
+        if (code == config.javaVersion) {
+            ui->javaVersionComboBox->setCurrentText(QString::fromStdString(version));
+            break;
+        }
+    }
+    ui->mainClassEdit->setText(config.mainClass);
+    ui->enablSplashCheckBox->setChecked(config.enableSplash);
+    ui->splashShowProgressCheckBox->setChecked(config.splashShowProgress);
+    ui->splashShowProgresstTextCheckBox->setChecked(config.splashShowProgressText);
+    ui->launchTimeEdit->setText(QString::number(config.launchTime));
+    ui->splashNameEdit->setText(config.splashProgramName);
+    ui->splashVersionEdit->setText(config.splashProgramVersion);
+    ui->showConsoleCheckBox->setChecked(config.showConsole);
+    ui->requireAdminCheckBox->setChecked(config.requireAdmin);
+    ui->externalExePathEdit->setText(config.externalExePath);
+    ui->titlePosXSpinBox->setValue(config.titlePosX);
+    ui->titlePosYSpinBox->setValue(config.titlePosY);
+    ui->versionPosXSpinBox->setValue(config.versionPosX);
+    ui->versionPosYSpinBox->setValue(config.versionPosY);
+    ui->statusPosXSpinBox->setValue(config.statusPosX);
+    ui->statusPosYSpinBox->setValue(config.statusPosY);
+    ui->titleFontSizeSpinBox->setValue(config.titleFontSizePercent);
+    ui->versionFontSizeSpinBox->setValue(config.versionFontSizePercent);
+    ui->statusFontSizeSpinBox->setValue(config.statusFontSizePercent);
+}
+
+void JarPackagerWindow::setExeParameterEditMode(const bool enabled) {
+    exeParameterEditMode = enabled;
+    ui->jarWidget->setEnabled(!enabled);
+    ui->outputWidget->setEnabled(!enabled);
+    ui->enablSplashCheckBox->setEnabled(!enabled);
+    ui->splashImageEdit->setEnabled(!enabled);
+    ui->splashImageBtn->setEnabled(!enabled);
+    ui->iconWidget->setEnabled(!enabled);
+    ui->zipSettings->setEnabled(!enabled);
+    ui->loadConfigBtn->setEnabled(!enabled);
+    ui->saveConfigBtn->setEnabled(!enabled);
+    ui->saveConfigAsBtn->setEnabled(!enabled);
+    ui->packageBtn->setEnabled(!enabled);
+    ui->actionLoadConfig->setEnabled(!enabled);
+    ui->actionSaveConfig->setEnabled(!enabled);
+    ui->actionSaveConfigAs->setEnabled(!enabled);
+    ui->externalExePathEdit->setReadOnly(enabled);
+    ui->exitExeEditBtn->setVisible(enabled);
+    ui->modifyExeBtn->setText(enabled ? "保存 EXE 参数" : "修改 EXE");
+    ui->groupBox->setTitle(enabled ? "修改本应用生成的 EXE 参数" : "修改外部 exe");
+}
+
 void JarPackagerWindow::loadPackageConfig(const QString &filePath) {
     qInfo() << QString("开始加载打包配置文件: %1").arg(filePath);
 
@@ -1198,52 +1480,7 @@ void JarPackagerWindow::loadPackageConfig(const QString &filePath) {
     PackageConfig config{};
     config.fromJson(doc.object());
 
-    // 设置界面值
-    ui->jarEdit->setText(config.jarPath);
-    ui->outEdit->setText(config.outputPath);
-    ui->jvmArgsEdit->setText(config.jvmArgs.join(";"));
-    ui->progArgsEdit->setText(config.programArgs.join(";"));
-    ui->javaPathEdit->setText(config.javaPath);
-    ui->jarExtractPathEdit->setText(config.jarExtractPath);
-    if (config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM)) {
-        ui->modeJvm->setChecked(true);
-    } else {
-        ui->modeJava->setChecked(true);
-    }
-    for (const auto &[verStr, verCode]: JarCommon::JAVA_VERSION_MAP) {
-        if (verCode == config.javaVersion) {
-            ui->javaVersionComboBox->setCurrentText(QString(verStr.c_str()));
-            break;
-        }
-    }
-    ui->mainClassEdit->setText(config.mainClass);
-    ui->enablSplashCheckBox->setChecked(config.enableSplash);
-    ui->splashShowProgressCheckBox->setChecked(config.splashShowProgress);
-    ui->splashShowProgresstTextCheckBox->setChecked(config.splashShowProgressText);
-    ui->launchTimeEdit->setText(QString::number(config.launchTime));
-    ui->splashImageEdit->setText(config.splashImagePath);
-    ui->splashNameEdit->setText(config.splashProgramName);
-    ui->splashVersionEdit->setText(config.splashProgramVersion);
-    ui->iconPathEdit->setText(config.iconPath);
-    ui->showConsoleCheckBox->setChecked(config.showConsole);
-    ui->requireAdminCheckBox->setChecked(config.requireAdmin);
-    ui->externalExePathEdit->setText(config.externalExePath);
-    // 压缩包设置
-    ui->enableZipCheckBox->setChecked(config.enableZip);
-    ui->zipPathsListWidget->clear();
-    for (const auto &path: config.zipPaths) {
-        ui->zipPathsListWidget->addItem(path);
-    }
-    // 文本位置
-    ui->titlePosXSpinBox->setValue(static_cast<int>(config.titlePosX));
-    ui->titlePosYSpinBox->setValue(static_cast<int>(config.titlePosY));
-    ui->versionPosXSpinBox->setValue(static_cast<int>(config.versionPosX));
-    ui->versionPosYSpinBox->setValue(static_cast<int>(config.versionPosY));
-    ui->statusPosXSpinBox->setValue(static_cast<int>(config.statusPosX));
-    ui->statusPosYSpinBox->setValue(static_cast<int>(config.statusPosY));
-    ui->titleFontSizeSpinBox->setValue(static_cast<double>(config.titleFontSizePercent));
-    ui->versionFontSizeSpinBox->setValue(static_cast<double>(config.versionFontSizePercent));
-    ui->statusFontSizeSpinBox->setValue(static_cast<double>(config.statusFontSizePercent));
+    applyPackageConfigToUi(config, true);
 
     currentConfigPath = filePath;
     configChanged = false;
@@ -1252,56 +1489,7 @@ void JarPackagerWindow::loadPackageConfig(const QString &filePath) {
 }
 
 void JarPackagerWindow::savePackageConfig(const QString &filePath) {
-    PackageConfig config{};
-    config.jarPath = ui->jarEdit->text().trimmed();
-    config.outputPath = ui->outEdit->text().trimmed();
-    config.jvmArgs = ui->jvmArgsEdit->text().split(";", Qt::SkipEmptyParts);
-    config.programArgs = ui->progArgsEdit->text().split(";", Qt::SkipEmptyParts);
-    // 清理参数列表中的空格
-    for (QString &arg: config.jvmArgs) {
-        arg = arg.trimmed();
-    }
-    for (QString &arg: config.programArgs) {
-        arg = arg.trimmed();
-    }
-    config.javaPath = ui->javaPathEdit->text().trimmed();
-    config.jarExtractPath = ui->jarExtractPathEdit->text().trimmed();
-    config.launchMode = static_cast<int>(ui->modeJvm->isChecked()
-                                             ? JarCommon::LaunchMode::DirectJVM
-                                             : JarCommon::LaunchMode::JavaExe);
-    if (const auto &javaVersion = ui->javaVersionComboBox->currentText(); !javaVersion.isEmpty()) {
-        if (const std::string &ver = javaVersion.toStdString(); JarCommon::JAVA_VERSION_MAP.contains(ver)) {
-            config.javaVersion = JarCommon::JAVA_VERSION_MAP.at(ver);
-        }
-    }
-    config.mainClass = ui->mainClassEdit->text().trimmed();
-    config.enableSplash = ui->enablSplashCheckBox->isChecked();
-    config.splashShowProgress = ui->splashShowProgressCheckBox->isChecked();
-    config.splashShowProgressText = ui->splashShowProgresstTextCheckBox->isChecked();
-    config.launchTime = ui->launchTimeEdit->text().trimmed().toInt();
-
-    config.splashImagePath = ui->splashImageEdit->text().trimmed();
-    config.splashProgramName = ui->splashNameEdit->text().trimmed();
-    config.splashProgramVersion = ui->splashVersionEdit->text().trimmed();
-    config.iconPath = ui->iconPathEdit->text().trimmed();
-    config.showConsole = ui->showConsoleCheckBox->isChecked();
-    config.requireAdmin = ui->requireAdminCheckBox->isChecked();
-    config.externalExePath = ui->externalExePathEdit->text().trimmed();
-    config.enableZip = ui->enableZipCheckBox->isChecked();
-    config.zipPaths.clear();
-    for (int i = 0; i < ui->zipPathsListWidget->count(); ++i) {
-        config.zipPaths.append(ui->zipPathsListWidget->item(i)->text());
-    }
-    // 文本位置
-    config.titlePosX = static_cast<float>(ui->titlePosXSpinBox->value());
-    config.titlePosY = static_cast<float>(ui->titlePosYSpinBox->value());
-    config.versionPosX = static_cast<float>(ui->versionPosXSpinBox->value());
-    config.versionPosY = static_cast<float>(ui->versionPosYSpinBox->value());
-    config.statusPosX = static_cast<float>(ui->statusPosXSpinBox->value());
-    config.statusPosY = static_cast<float>(ui->statusPosYSpinBox->value());
-    config.titleFontSizePercent = static_cast<float>(ui->titleFontSizeSpinBox->value());
-    config.versionFontSizePercent = static_cast<float>(ui->versionFontSizeSpinBox->value());
-    config.statusFontSizePercent = static_cast<float>(ui->statusFontSizeSpinBox->value());
+    const PackageConfig config = packageConfigFromUi();
 
     QFile file(filePath);
     if (!file.open(QIODevice::WriteOnly)) {
@@ -1546,7 +1734,6 @@ void JarPackagerWindow::updateSplashPreview() const {
         p.setPen(Qt::black);
         p.drawText(pixmap.rect(), Qt::AlignCenter, "无图片预览");
     }
-
 
     splashScene->addPixmap(pixmap);
     splashScene->setSceneRect(pixmap.rect());
