@@ -22,6 +22,7 @@ Description:
 #include <QMessageBox>
 #include <QProcess>
 #include <QProgressDialog>
+#include <QSignalBlocker>
 #include <QTemporaryFile>
 #include <QtCore/QDateTime>
 #include <QtCore/QFileInfo>
@@ -1008,7 +1009,10 @@ void JarPackagerWindow::on_packageBtn_clicked() {
         QMetaObject::invokeMethod(
             this,
             [=, this] {
-                dialog->close();
+                {
+                    const QSignalBlocker blocker(dialog);
+                    dialog->close();
+                }
                 dialog->deleteLater();
                 ui->packageBtn->setEnabled(true);
 

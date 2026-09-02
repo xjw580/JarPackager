@@ -5,11 +5,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 
 #include <cstdlib>
 #include <optional>
@@ -76,6 +78,41 @@ int main(int argc, char* argv[])
     require(packagedExe.has_value());
     require(packagedExe->layout.jarSize == 4);
     require(QFile::remove(outputPath));
+
+    {
+        JarPackagerWindow successfulWindow;
+        successfulWindow.findChild<QLineEdit*>("jarEdit")->setText(jarPath);
+        successfulWindow.findChild<QLineEdit*>("outEdit")->setText(outputPath);
+
+        auto* successfulPackageButton = successfulWindow.findChild<QPushButton*>("packageBtn");
+        require(successfulPackageButton != nullptr);
+
+        QTimer closeMessageBoxTimer;
+        QObject::connect(&closeMessageBoxTimer, &QTimer::timeout, []
+        {
+            for (QWidget* widget : QApplication::topLevelWidgets())
+            {
+                if (auto* messageBox = qobject_cast<QMessageBox*>(widget))
+                {
+                    messageBox->done(QMessageBox::No);
+                }
+            }
+        });
+        closeMessageBoxTimer.start(10);
+
+        successfulPackageButton->click();
+        for (int attempt = 0; attempt < 500 && !successfulPackageButton->isEnabled(); ++attempt)
+        {
+            application.processEvents();
+            QThread::msleep(10);
+        }
+
+        closeMessageBoxTimer.stop();
+        require(successfulPackageButton->isEnabled());
+        require(successfulWindow.statusBar()->currentMessage() == "打包完成");
+        require(QFile::exists(outputPath));
+        require(QFile::remove(outputPath));
+    }
 
     require(jarFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
     require(jarFile.resize(512LL * 1024 * 1024));
