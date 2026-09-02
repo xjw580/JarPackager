@@ -1,0 +1,122 @@
+﻿#include "jarpackager.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QLineEdit>
+#include <QProgressDialog>
+#include <QPushButton>
+#include <QStatusBar>
+#include <QTemporaryDir>
+#include <QThread>
+
+#include <cstdlib>
+#include <optional>
+
+namespace
+{
+    void require(const bool condition)
+    {
+        if (!condition)
+        {
+            std::abort();
+        }
+    }
+} // namespace
+
+int main(int argc, char* argv[])
+{
+    QApplication application(argc, argv);
+    const QString originalWorkingDirectory = QDir::currentPath();
+    QTemporaryDir directory;
+    require(directory.isValid());
+    require(QDir::setCurrent(directory.path()));
+
+    const QString jarPath = directory.filePath("input.jar");
+    QFile jarFile(jarPath);
+    require(jarFile.open(QIODevice::WriteOnly));
+    require(jarFile.resize(512LL * 1024 * 1024));
+    jarFile.close();
+
+    const QString outputPath = directory.filePath("output.exe");
+    PackageConfig config;
+    config.jarPath = jarPath;
+    config.outputPath = outputPath;
+    std::optional<std::expected<Packager::PackageResult, QString>> packageResult;
+    std::jthread packageThread([&](const std::stop_token stopToken)
+    {
+        packageResult = Packager::packageFromConfig(config, QCoreApplication::applicationFilePath(), stopToken);
+    });
+
+    bool outputCreated = false;
+    for (int attempt = 0; attempt < 500; ++attempt)
+    {
+        if (QFileInfo(outputPath).size() > 0)
+        {
+            outputCreated = true;
+            break;
+        }
+        QThread::msleep(1);
+    }
+    require(outputCreated);
+    packageThread.request_stop();
+    packageThread.join();
+    require(packageResult.has_value());
+    require(!packageResult.value());
+    require(packageResult->error() == Packager::CancellationError);
+    require(!QFile::exists(outputPath));
+
+    require(jarFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    require(jarFile.write("test") == 4);
+    jarFile.close();
+    const auto successfulResult = Packager::packageFromConfig(config, QCoreApplication::applicationFilePath());
+    require(successfulResult.has_value());
+    const auto packagedExe = JarCommon::readPackagedExe(outputPath.toStdWString());
+    require(packagedExe.has_value());
+    require(packagedExe->layout.jarSize == 4);
+    require(QFile::remove(outputPath));
+
+    require(jarFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    require(jarFile.resize(512LL * 1024 * 1024));
+    jarFile.close();
+
+    JarPackagerWindow window;
+    window.findChild<QLineEdit*>("jarEdit")->setText(jarPath);
+    window.findChild<QLineEdit*>("outEdit")->setText(outputPath);
+
+    auto* packageButton = window.findChild<QPushButton*>("packageBtn");
+    require(packageButton != nullptr);
+    packageButton->click();
+
+    auto* dialog = window.findChild<QProgressDialog*>();
+    require(dialog != nullptr);
+    QPushButton* cancelButton = nullptr;
+    for (auto* button : dialog->findChildren<QPushButton*>())
+    {
+        if (button->text() == "取消")
+        {
+            cancelButton = button;
+            break;
+        }
+    }
+    require(cancelButton != nullptr);
+    if (const QString screenshotPath = qEnvironmentVariable("JAR_PACKAGER_QA_SCREENSHOT");
+        !screenshotPath.isEmpty())
+    {
+        require(dialog->grab().save(screenshotPath));
+    }
+    cancelButton->click();
+    require(window.statusBar()->currentMessage() == "正在取消打包...");
+
+    for (int attempt = 0; attempt < 500 && !packageButton->isEnabled(); ++attempt)
+    {
+        application.processEvents();
+        QThread::msleep(10);
+    }
+
+    require(packageButton->isEnabled());
+    require(window.statusBar()->currentMessage() == "打包已取消");
+    require(!QFile::exists(outputPath));
+    require(QDir::setCurrent(originalWorkingDirectory));
+}

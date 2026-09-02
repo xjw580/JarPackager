@@ -171,7 +171,12 @@ namespace {
         return config;
     }
 
-    std::expected<QString, QString> createZipPackage(const Packager::Config &config, const QStringList &zipPaths) {
+    std::expected<QString, QString> createZipPackage(const Packager::Config &config, const QStringList &zipPaths,
+                                                     const std::stop_token stopToken) {
+        if (stopToken.stop_requested()) {
+            return std::unexpected(Packager::CancellationError);
+        }
+
         const QFileInfo exeInfo(config.outputPath);
         const QString zipPath = exeInfo.absolutePath() + "/" + exeInfo.completeBaseName() + ".zip";
         const QString jarDir = QFileInfo(config.jarPath).absolutePath();
@@ -218,7 +223,17 @@ namespace {
 
         QProcess psProcess;
         psProcess.start("powershell", QStringList() << "-NoProfile" << "-Command" << psCommand);
-        psProcess.waitForFinished(180000);
+        if (!psProcess.waitForStarted()) {
+            return std::unexpected(QString("无法启动压缩进程: %1").arg(psProcess.errorString()));
+        }
+        while (!psProcess.waitForFinished(100)) {
+            if (stopToken.stop_requested()) {
+                psProcess.kill();
+                psProcess.waitForFinished();
+                QFile::remove(zipPath);
+                return std::unexpected(Packager::CancellationError);
+            }
+        }
 
         if (psProcess.exitCode() != 0) {
             return std::unexpected(
@@ -338,16 +353,22 @@ void SoftConfig::fromJson(const QJsonObject &obj) {
 
 // Packager 实现
 std::expected<Packager::PackageResult, QString> Packager::packageFromConfigFile(const QString &configPath,
-                                                                                const QString &applicationFilePath) {
+                                                                                const QString &applicationFilePath,
+                                                                                const std::stop_token stopToken) {
     auto config = loadPackageConfigFile(configPath);
     if (!config) {
         return std::unexpected(config.error());
     }
-    return packageFromConfig(config.value(), applicationFilePath);
+    return packageFromConfig(config.value(), applicationFilePath, stopToken);
 }
 
 std::expected<Packager::PackageResult, QString> Packager::packageFromConfig(const PackageConfig &config,
-                                                                            const QString &applicationFilePath) {
+                                                                            const QString &applicationFilePath,
+                                                                            const std::stop_token stopToken) {
+    if (stopToken.stop_requested()) {
+        return std::unexpected(CancellationError);
+    }
+
     const QString jarPath = config.jarPath.trimmed();
     const QString outputPath = config.outputPath.trimmed();
     const JarCommon::LaunchMode launchMode = config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM)
@@ -413,32 +434,40 @@ std::expected<Packager::PackageResult, QString> Packager::packageFromConfig(cons
     };
 
     qInfo() << "开始打包...";
-    if (auto packageRes = packageJar(packagerConfig); !packageRes) {
+    if (auto packageRes = packageJar(packagerConfig, stopToken); !packageRes) {
         return std::unexpected(packageRes.error());
     }
 
     PackageResult result{packagerConfig.outputPath, {}};
     if (config.enableZip) {
-        if (auto zipRes = createZipPackage(packagerConfig, config.zipPaths); zipRes) {
+        if (auto zipRes = createZipPackage(packagerConfig, config.zipPaths, stopToken); zipRes) {
             result.outputPath = zipRes.value();
+        } else if (zipRes.error() == CancellationError) {
+            QFile::remove(packagerConfig.outputPath);
+            return std::unexpected(CancellationError);
         } else {
             result.zipError = zipRes.error();
             qWarning() << result.zipError;
         }
     }
+    if (stopToken.stop_requested()) {
+        QFile::remove(result.outputPath);
+        return std::unexpected(CancellationError);
+    }
 
     return result;
 }
 
-std::expected<bool, QString> Packager::packageJar(const Config &config) {
+std::expected<bool, QString> Packager::packageJar(const Config &config, const std::stop_token stopToken) {
+    if (stopToken.stop_requested()) {
+        return std::unexpected(CancellationError);
+    }
+
     // 读取JAR文件
     QFile jarFile(config.jarPath);
     if (!jarFile.open(QIODevice::ReadOnly)) {
         return std::unexpected(QString("无法打开JAR文件: %1").arg(jarFile.errorString()));
     }
-    const QByteArray jarData = jarFile.readAll();
-    jarFile.close();
-
     // 写入输出文件
     QFile outFile(config.outputPath);
     if (!outFile.open(QIODevice::WriteOnly)) {
@@ -446,18 +475,50 @@ std::expected<bool, QString> Packager::packageJar(const Config &config) {
     }
 
     // 写入EXE数据
-    outFile.write(config.exeData);
+    const auto fail = [&](QString error) -> std::expected<bool, QString> {
+        outFile.close();
+        jarFile.close();
+        QFile::remove(config.outputPath);
+        return std::unexpected(std::move(error));
+    };
+    if (outFile.write(config.exeData) != config.exeData.size()) {
+        return fail(QString("写入EXE数据失败: %1").arg(outFile.errorString()));
+    }
     outFile.close();
+    if (stopToken.stop_requested()) {
+        return fail(CancellationError);
+    }
     if (auto modifyRes = modifyExe(config.outputPath, config.iconPath, config.showConsole, config.requireAdmin);
         !modifyRes) {
-        return std::unexpected(QString("修改exe失败: %1").arg(modifyRes.error()));
+        return fail(QString("修改exe失败: %1").arg(modifyRes.error()));
     }
-    outFile.open(QIODevice::WriteOnly | QIODevice::Append);
+    if (stopToken.stop_requested()) {
+        return fail(CancellationError);
+    }
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Append)) {
+        return fail(QString("无法追加输出文件: %1").arg(outFile.errorString()));
+    }
     const qint64 exeSize = outFile.size();
     outFile.seek(exeSize);
 
     // 写入JAR数据
-    outFile.write(jarData);
+    constexpr qsizetype chunkSize = 1024 * 1024;
+    QByteArray chunk(chunkSize, '\0');
+    qint64 jarSize = 0;
+    while (!jarFile.atEnd()) {
+        if (stopToken.stop_requested()) {
+            return fail(CancellationError);
+        }
+        const qint64 bytesRead = jarFile.read(chunk.data(), chunk.size());
+        if (bytesRead < 0) {
+            return fail(QString("读取JAR文件失败: %1").arg(jarFile.errorString()));
+        }
+        if (outFile.write(chunk.constData(), bytesRead) != bytesRead) {
+            return fail(QString("写入JAR数据失败: %1").arg(outFile.errorString()));
+        }
+        jarSize += bytesRead;
+    }
+    jarFile.close();
 
     QByteArray pngData;
     if (!config.splashImagePath.isEmpty()) {
@@ -475,8 +536,13 @@ std::expected<bool, QString> Packager::packageJar(const Config &config) {
         }
         buffer.close();
     }
+    if (stopToken.stop_requested()) {
+        return fail(CancellationError);
+    }
     // 写入图片数据
-    outFile.write(pngData);
+    if (outFile.write(pngData) != pngData.size()) {
+        return fail(QString("写入启动页图片失败: %1").arg(outFile.errorString()));
+    }
     const auto now = std::chrono::system_clock::now();
     const auto duration = now.time_since_epoch();
     const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
@@ -493,7 +559,7 @@ std::expected<bool, QString> Packager::packageJar(const Config &config) {
     }
     const JarCommon::PackagedExeLayout layout{
         .jarOffset = static_cast<std::uint64_t>(exeSize),
-        .jarSize = static_cast<std::uint64_t>(jarData.size()),
+        .jarSize = static_cast<std::uint64_t>(jarSize),
         .splashImageSize = static_cast<std::uint64_t>(pngData.size()),
         .timestamp = static_cast<std::uint64_t>(timestamp),
     };
@@ -522,11 +588,14 @@ std::expected<bool, QString> Packager::packageJar(const Config &config) {
     };
     const auto trailer = JarCommon::encodePackagedExeTrailer(layout, parameters);
     if (!trailer) {
-        return std::unexpected(QString::fromStdWString(trailer.error()));
+        return fail(QString::fromStdWString(trailer.error()));
+    }
+    if (stopToken.stop_requested()) {
+        return fail(CancellationError);
     }
     if (outFile.write(reinterpret_cast<const char *>(trailer->data()), static_cast<qint64>(trailer->size())) !=
         static_cast<qint64>(trailer->size())) {
-        return std::unexpected(QString("写入 EXE 参数失败: %1").arg(outFile.errorString()));
+        return fail(QString("写入 EXE 参数失败: %1").arg(outFile.errorString()));
     }
 
     outFile.close();
@@ -743,6 +812,11 @@ JarPackagerWindow::JarPackagerWindow(QWidget *parent) : QMainWindow(parent), ui(
 }
 
 JarPackagerWindow::~JarPackagerWindow() {
+    packageThread.request_stop();
+    if (packageThread.joinable()) {
+        packageThread.join();
+    }
+
     // 重置消息处理器
     loggingEnabled = false;
     qInstallMessageHandler(nullptr);
@@ -915,21 +989,33 @@ void JarPackagerWindow::on_packageBtn_clicked() {
     auto configP = std::make_shared<PackageConfig>(std::move(config));
     const QString applicationFilePath = QCoreApplication::applicationFilePath();
 
-    auto *dialog = new QProgressDialog("打包中...", QString(), 0, 0, this);
+    ui->packageBtn->setEnabled(false);
+    auto *dialog = new QProgressDialog("打包中...", "取消", 0, 0, this);
     dialog->setWindowModality(Qt::WindowModal);
-    dialog->setCancelButton(nullptr);
     dialog->show();
 
-    std::thread t([=, this] {
-        const auto res = Packager::packageFromConfig(*configP, applicationFilePath);
+    connect(dialog, &QProgressDialog::canceled, this, [this] {
+        updateStatus("正在取消打包...");
+        packageThread.request_stop();
+    });
+
+    packageThread = std::jthread([=, this](const std::stop_token stopToken) {
+        const auto res = Packager::packageFromConfig(*configP, applicationFilePath, stopToken);
+        if (stopToken.stop_requested() && res) {
+            QFile::remove(res->outputPath);
+        }
 
         QMetaObject::invokeMethod(
             this,
             [=, this] {
                 dialog->close();
                 dialog->deleteLater();
+                ui->packageBtn->setEnabled(true);
 
-                if (res) {
+                if (stopToken.stop_requested() || (!res && res.error() == Packager::CancellationError)) {
+                    qInfo() << "打包已取消";
+                    updateStatus("打包已取消");
+                } else if (res) {
                     const Packager::PackageResult result = res.value();
                     if (!result.zipError.isEmpty()) {
                         qWarning() << QString("✗ exe打包成功，但压缩包创建失败: %1").arg(result.zipError);
@@ -958,7 +1044,6 @@ void JarPackagerWindow::on_packageBtn_clicked() {
             },
             Qt::QueuedConnection);
     });
-    t.detach();
 }
 
 void JarPackagerWindow::on_loadExeBtn_clicked() {

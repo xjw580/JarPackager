@@ -54,6 +54,31 @@ if(BUILD_TESTING)
             common
     )
     add_test(NAME temporaryexe_test COMMAND temporaryexe_test)
+
+    add_executable(packager_cancel_test
+            tests/packager_cancel_test.cpp
+            src/jarpackager.cpp
+            include/jarpackager.h
+            ui/jarpackager.ui
+    )
+    target_link_libraries(packager_cancel_test PRIVATE
+            Qt${QT_VERSION_MAJOR}::Core
+            Qt${QT_VERSION_MAJOR}::Gui
+            Qt${QT_VERSION_MAJOR}::Widgets
+            std_lib
+            common
+    )
+    target_include_directories(packager_cancel_test PRIVATE
+            "include"
+            ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    add_dependencies(packager_cancel_test launcher attacher)
+    add_custom_command(TARGET packager_cancel_test POST_BUILD
+            COMMAND $<TARGET_FILE:attacher> $<TARGET_FILE:packager_cancel_test> $<TARGET_FILE:launcher>
+            COMMENT "为取消测试附加启动器"
+            VERBATIM
+    )
+    add_test(NAME packager_cancel_test COMMAND packager_cancel_test)
 endif()
 
 # 设置目标属性

@@ -9,6 +9,8 @@
 #include <QtWidgets/QMainWindow>
 #include <expected>
 #include <optional>
+#include <stop_token>
+#include <thread>
 
 #include "jarcommon.h"
 
@@ -139,13 +141,16 @@ class Packager {
               requireAdmin(requireAdmin_) {}
     };
 
-    static std::expected<PackageResult, QString> packageFromConfigFile(const QString &configPath,
-                                                                       const QString &applicationFilePath);
+    static constexpr auto CancellationError = "打包已取消";
+
+    static std::expected<PackageResult, QString> packageFromConfigFile(
+        const QString &configPath, const QString &applicationFilePath, std::stop_token stopToken = {});
 
     static std::expected<PackageResult, QString> packageFromConfig(const PackageConfig &config,
-                                                                   const QString &applicationFilePath);
+                                                                   const QString &applicationFilePath,
+                                                                   std::stop_token stopToken = {});
 
-    static std::expected<bool, QString> packageJar(const Config &config);
+    static std::expected<bool, QString> packageJar(const Config &config, std::stop_token stopToken = {});
 
     static std::expected<bool, QString> extractJarInfo(const QString &jarPath, PackageConfig &jarInfo);
 
@@ -271,4 +276,5 @@ class JarPackagerWindow final : public QMainWindow {
     bool suspendedConfigChanged = false;
     QMap<int, QRadioButton *> modeMap;
     class QGraphicsScene *splashScene; // 预览场景
+    std::jthread packageThread;
 };
