@@ -1,16 +1,12 @@
 #include "jarpackager.h"
+#include "exeparametercli.h"
 
 #include <QtCore/QCoreApplication>
-#include <QtCore/QDir>
-#include <QtCore/QFile>
-#include <QtCore/QFileInfo>
-#include <QtCore/QJsonDocument>
 #include <QtCore/QTextStream>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QStyleFactory>
 
 #include <algorithm>
-#include <expected>
 
 #ifdef Q_OS_WIN
 #include <Windows.h>
@@ -41,6 +37,8 @@
  *
  * 4. 使用新的参数 JSON 修改已打包 EXE
  *    JarPackager.exe --modify-exe <源.exe> --params <参数.json> --output <目标.exe>
+ *    独立纯 CLI 程序 packager-cli.exe 只支持第 3、4 节命令，参数格式和退出码完全相同；该程序仅
+ *    动态依赖 Qt6Core.dll，不依赖 Qt6Gui.dll、Qt6Widgets.dll 或 Qt 平台插件。
  *    三个选项均为必填，并支持“选项=值”。目标路径不能与参数 JSON 路径相同，但可以与源路径相同；
  *    程序会先在目标目录生成临时文件，完成参数、PE 属性和回读校验后再原子替换目标文件，失败时
  *    不会用未校验文件覆盖目标。
@@ -114,12 +112,6 @@ namespace {
         return {};
     }
 
-    bool isSamePath(const QString &left, const QString &right) {
-        const QString normalizedLeft = QDir::cleanPath(QFileInfo(left).absoluteFilePath());
-        const QString normalizedRight = QDir::cleanPath(QFileInfo(right).absoluteFilePath());
-        return normalizedLeft.compare(normalizedRight, Qt::CaseInsensitive) == 0;
-    }
-
     QString commandLineConfigPath(const QStringList &args) {
         if (const auto option = commandLineOption(args, {"-c", "--config", "-config", "/config"});
             option.specified) {
@@ -155,80 +147,6 @@ namespace {
         stream << msg << Qt::endl;
     }
 
-    std::expected<QJsonObject, QString> readJsonObject(const QString &path) {
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly)) {
-            return std::unexpected(QString("无法打开参数文件: %1").arg(file.errorString()));
-        }
-
-        QJsonParseError parseError;
-        const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
-        if (parseError.error != QJsonParseError::NoError) {
-            return std::unexpected(QString("解析参数文件失败: %1").arg(parseError.errorString()));
-        }
-        if (!document.isObject()) {
-            return std::unexpected("参数文件根节点必须是JSON对象");
-        }
-        return document.object();
-    }
-
-    std::expected<void, QString> writeJsonObject(const QString &path, const QJsonObject &object) {
-        QFile file(path);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            return std::unexpected(QString("无法创建参数文件: %1").arg(file.errorString()));
-        }
-        const QByteArray data = QJsonDocument(object).toJson(QJsonDocument::Indented);
-        if (file.write(data) != data.size()) {
-            return std::unexpected(QString("写入参数文件失败: %1").arg(file.errorString()));
-        }
-        return {};
-    }
-
-    int getExeParameters(const QString &exePath, const QString &outputPath) {
-        if (!outputPath.isEmpty() && isSamePath(exePath, outputPath)) {
-            QTextStream(stderr) << "参数JSON输出路径不能与源EXE相同" << Qt::endl;
-            return 2;
-        }
-        const auto config = Packager::readExeParameters(exePath);
-        if (!config) {
-            QTextStream(stderr) << "读取EXE参数失败: " << config.error() << Qt::endl;
-            return 1;
-        }
-
-        const QJsonObject parameters = config->toJson();
-        if (outputPath.isEmpty()) {
-            QTextStream(stdout) << QString::fromUtf8(QJsonDocument(parameters).toJson(QJsonDocument::Indented));
-            return 0;
-        }
-        if (const auto written = writeJsonObject(outputPath, parameters); !written) {
-            QTextStream(stderr) << written.error() << Qt::endl;
-            return 1;
-        }
-        QTextStream(stdout) << "EXE参数已写入: " << QFileInfo(outputPath).absoluteFilePath() << Qt::endl;
-        return 0;
-    }
-
-    int modifyExeParameters(const QString &exePath, const QString &parametersPath, const QString &outputPath) {
-        if (isSamePath(parametersPath, outputPath)) {
-            QTextStream(stderr) << "目标EXE路径不能与参数JSON相同" << Qt::endl;
-            return 2;
-        }
-        const auto parameters = readJsonObject(parametersPath);
-        if (!parameters) {
-            QTextStream(stderr) << parameters.error() << Qt::endl;
-            return 1;
-        }
-
-        PackageConfig config;
-        config.fromJson(parameters.value());
-        if (const auto rewritten = Packager::rewriteExeParameters(exePath, outputPath, config); !rewritten) {
-            QTextStream(stderr) << "修改EXE参数失败: " << rewritten.error() << Qt::endl;
-            return 1;
-        }
-        QTextStream(stdout) << "EXE参数修改完成: " << QFileInfo(outputPath).absoluteFilePath() << Qt::endl;
-        return 0;
-    }
-
     int runCommandLine(int argc, char *argv[]) {
         attachParentConsole();
         QCoreApplication app(argc, argv);
@@ -238,47 +156,16 @@ namespace {
         const QStringList args = QCoreApplication::arguments();
         const bool showHelp = std::any_of(args.begin(), args.end(), isHelpArgument);
         if (showHelp) {
-            QTextStream(stdout) << "用法:\n"
-                    << "  JarPackager.exe --config <配置文件.json>\n"
-                    << "  JarPackager.exe <配置文件.json>\n"
-                    << "  JarPackager.exe --get-exe-params <源.exe> [--output <参数.json>]\n"
-                    << "  JarPackager.exe --modify-exe <源.exe> --params <参数.json> --output <目标.exe>\n";
+            QTextStream stream(stdout);
+            stream << "用法:\n"
+                   << "  JarPackager.exe --config <配置文件.json>\n"
+                   << "  JarPackager.exe <配置文件.json>\n";
+            ExeParameterCli::printUsage(stream, "JarPackager.exe");
             return 0;
         }
 
-        const CommandLineOption getParametersOption = commandLineOption(args, {"--get-exe-params"});
-        const CommandLineOption modifyExeOption = commandLineOption(args, {"--modify-exe"});
-        const CommandLineOption parametersOption = commandLineOption(args, {"--params"});
-        const CommandLineOption outputOption = commandLineOption(args, {"--output"});
-        if (getParametersOption.specified && modifyExeOption.specified) {
-            QTextStream(stderr) << "--get-exe-params 与 --modify-exe 不能同时使用" << Qt::endl;
-            return 2;
-        }
-        if (getParametersOption.specified) {
-            if (getParametersOption.value.isEmpty()) {
-                QTextStream(stderr) << "--get-exe-params 缺少源EXE路径" << Qt::endl;
-                return 2;
-            }
-            if (outputOption.specified && outputOption.value.isEmpty()) {
-                QTextStream(stderr) << "--output 缺少参数JSON输出路径" << Qt::endl;
-                return 2;
-            }
-            return getExeParameters(getParametersOption.value, outputOption.value);
-        }
-        if (modifyExeOption.specified) {
-            if (modifyExeOption.value.isEmpty()) {
-                QTextStream(stderr) << "--modify-exe 缺少源EXE路径" << Qt::endl;
-                return 2;
-            }
-            if (!parametersOption.specified || parametersOption.value.isEmpty()) {
-                QTextStream(stderr) << "缺少 --params <参数.json>" << Qt::endl;
-                return 2;
-            }
-            if (!outputOption.specified || outputOption.value.isEmpty()) {
-                QTextStream(stderr) << "缺少 --output <目标.exe>" << Qt::endl;
-                return 2;
-            }
-            return modifyExeParameters(modifyExeOption.value, parametersOption.value, outputOption.value);
+        if (ExeParameterCli::handles(args)) {
+            return ExeParameterCli::run(args);
         }
 
         const QString configPath = commandLineConfigPath(args);

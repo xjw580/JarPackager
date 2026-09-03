@@ -13,12 +13,31 @@ set(CMAKE_AUTOUIC_SEARCH_PATHS ui)
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Widgets)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Widgets)
 
+set(EXE_PARAMETER_CORE_SOURCES
+        src/packageconfig.cpp
+        src/exeparametereditor.cpp
+        src/exeparametercli.cpp
+)
+
+add_library(exe_parameter_core STATIC ${EXE_PARAMETER_CORE_SOURCES})
+target_include_directories(exe_parameter_core PUBLIC "include")
+target_link_libraries(exe_parameter_core PUBLIC
+        Qt${QT_VERSION_MAJOR}::Core
+        common
+)
+
 # 收集源文件 - 适配我们的目录结构
 file(GLOB_RECURSE PROJECT_SOURCES CONFIGURE_DEPENDS
         src/*.cpp
         include/*.h
         ui/*.ui
         app.rc
+)
+list(REMOVE_ITEM PROJECT_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/packageconfig.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/exeparametereditor.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/exeparametercli.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/exeparametercli_main.cpp"
 )
 
 # 创建可执行文件 - 使用现代Qt方式，qt_add_executable和模块库冲突
@@ -33,11 +52,16 @@ file(GLOB_RECURSE PROJECT_SOURCES CONFIGURE_DEPENDS
 
 add_executable(${PROJECT_NAME} ${PROJECT_SOURCES})
 
+add_executable(packager_cli src/exeparametercli_main.cpp)
+target_link_libraries(packager_cli PRIVATE exe_parameter_core)
+set_target_properties(packager_cli PROPERTIES OUTPUT_NAME "packager-cli")
+
 # 链接Qt库
 target_link_libraries(${PROJECT_NAME} PRIVATE
         Qt${QT_VERSION_MAJOR}::Core
         Qt${QT_VERSION_MAJOR}::Gui
         Qt${QT_VERSION_MAJOR}::Widgets
+        exe_parameter_core
         std_lib
         common
 )
@@ -65,6 +89,7 @@ if(BUILD_TESTING)
             Qt${QT_VERSION_MAJOR}::Core
             Qt${QT_VERSION_MAJOR}::Gui
             Qt${QT_VERSION_MAJOR}::Widgets
+            exe_parameter_core
             std_lib
             common
     )
@@ -85,8 +110,9 @@ if(BUILD_TESTING)
             Qt${QT_VERSION_MAJOR}::Core
             common
     )
-    add_dependencies(packager_cli_test packager)
+    add_dependencies(packager_cli_test packager packager_cli)
     add_test(NAME packager_cli_test COMMAND packager_cli_test $<TARGET_FILE:packager>)
+    add_test(NAME packager_pure_cli_test COMMAND packager_cli_test $<TARGET_FILE:packager_cli>)
 endif()
 
 # 设置目标属性
@@ -155,4 +181,9 @@ if(WIN32 AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
                 "${QT_INSTALL_PATH}/bin/Qt${QT_VERSION_MAJOR}${QT_LIB}${DEBUG_SUFFIX}.dll"
                 "$<TARGET_FILE_DIR:${PROJECT_NAME}>")
     endforeach()
+
+    add_custom_command(TARGET packager_cli POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${QT_INSTALL_PATH}/bin/Qt${QT_VERSION_MAJOR}Core${DEBUG_SUFFIX}.dll"
+            "$<TARGET_FILE_DIR:packager_cli>")
 endif()

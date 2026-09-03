@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "jarcommon.h"
+#include "packageconfig.h"
 
 QT_BEGIN_NAMESPACE
 
@@ -21,48 +22,6 @@ namespace Ui {
 }
 
 QT_END_NAMESPACE
-
-class PackageConfig {
-  public:
-    QString jarPath{};
-    QString outputPath{};
-    QStringList jvmArgs{};
-    QStringList programArgs{};
-    QString javaPath{};
-    QString jarExtractPath{};
-    int launchMode = 0;
-    qint64 javaVersion = 0;
-    QString mainClass{};
-    bool enableSplash = false;
-    QString splashImagePath{};
-    bool splashShowProgress = false;
-    bool splashShowProgressText = false;
-    int launchTime = 0; // 单位：ms
-    QString splashProgramName{};
-    QString splashProgramVersion{};
-    QString iconPath{};
-    bool showConsole = false;
-    bool requireAdmin = false;
-    QString externalExePath{};
-    bool enableZip = false;
-    QStringList zipPaths{};
-    // 文本位置百分比 (0-100)
-    float titlePosX = 50.0f;
-    float titlePosY = 33.0f;
-    float versionPosX = 50.0f;
-    float versionPosY = 45.0f;
-    // 进度文本位置百分比 (0-100)
-    float statusPosX = 5.0f;
-    float statusPosY = 85.0f;
-    // 字体大小百分比 (0-100.0) -> 注意这里是UI存储的值，存的时候是percentage value (e.g. 15.0)
-    float titleFontSizePercent = 15.0f;
-    float versionFontSizePercent = 9.0f;
-    float statusFontSizePercent = 5.5f;
-
-    [[nodiscard]] QJsonObject toJson() const;
-
-    void fromJson(const QJsonObject &obj);
-};
 
 class SoftConfig {
   public:
@@ -154,13 +113,6 @@ class Packager {
 
     static std::expected<bool, QString> extractJarInfo(const QString &jarPath, PackageConfig &jarInfo);
 
-    static std::expected<PackageConfig, QString> readExeParameters(const QString &exePath);
-
-    static std::expected<void, QString> rewriteExeParameters(const QString &sourcePath, const QString &outputPath,
-                                                             const PackageConfig &config);
-
-    static std::expected<bool, QString> modifyExe(const QString &exePath, const QString &iconPath, bool showConsole,
-                                                  bool requireAdmin);
 };
 
 class JarPackagerWindow final : public QMainWindow {
