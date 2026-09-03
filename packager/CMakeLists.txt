@@ -188,7 +188,8 @@ if(BUILD_TESTING)
                 COMMENT "为取消测试附加启动器"
                 VERBATIM
         )
-        add_test(NAME packager_cancel_test COMMAND packager_cancel_test)
+        add_test(NAME packager_cancel_test
+                COMMAND packager_cancel_test "${CMAKE_CURRENT_SOURCE_DIR}/favicon.ico")
 
         add_dependencies(packager_cli_test packager)
         add_test(NAME packager_gui_cli_test COMMAND packager_cli_test $<TARGET_FILE:packager>)

@@ -345,6 +345,13 @@ PackagerCore::packageFromConfig(const PackageConfig& config, const std::filesyst
         return fail(std::wstring(CancellationError));
     }
 
+    const std::uintmax_t modifiedExeSize = std::filesystem::file_size(config.outputPath, error);
+    if (error)
+    {
+        return fail(L"无法获取修改后EXE大小: " + config.outputPath.wstring());
+    }
+    const std::uint64_t exeSize = static_cast<std::uint64_t>(modifiedExeSize);
+
     std::ofstream output(config.outputPath, std::ios::binary | std::ios::app);
     if (!output)
     {
@@ -355,7 +362,6 @@ PackagerCore::packageFromConfig(const PackageConfig& config, const std::filesyst
         output.close();
         return fail(std::move(message));
     };
-    const std::uint64_t exeSize = static_cast<std::uint64_t>(launcher->size());
     const auto jarSize = appendJar(output, config.jarPath, context);
     if (!jarSize)
     {

@@ -37,6 +37,8 @@ namespace
 int main(int argc, char* argv[])
 {
     QApplication application(argc, argv);
+    require(application.arguments().size() == 2);
+    const QString iconPath = application.arguments().at(1);
     const QString originalWorkingDirectory = QDir::currentPath();
     QTemporaryDir directory;
     require(directory.isValid());
@@ -130,6 +132,10 @@ int main(int argc, char* argv[])
         JarPackagerWindow successfulWindow;
         successfulWindow.findChild<QLineEdit*>("jarEdit")->setText(jarPath);
         successfulWindow.findChild<QLineEdit*>("outEdit")->setText(outputPath);
+        successfulWindow.findChild<QLineEdit*>("jvmArgsEdit")->setText("-Xmx512m;-Dgui.package=true");
+        successfulWindow.findChild<QLineEdit*>("progArgsEdit")->setText("--gui-test");
+        successfulWindow.findChild<QLineEdit*>("mainClassEdit")->setText("com.example.GuiMain");
+        successfulWindow.findChild<QLineEdit*>("iconPathEdit")->setText(iconPath);
 
         auto* successfulPackageButton = successfulWindow.findChild<QPushButton*>("packageBtn");
         require(successfulPackageButton != nullptr);
@@ -158,6 +164,12 @@ int main(int argc, char* argv[])
         require(successfulPackageButton->isEnabled());
         require(successfulWindow.statusBar()->currentMessage() == "打包完成");
         require(QFile::exists(outputPath));
+        const auto guiPackagedExe = JarCommon::readPackagedExe(outputPath.toStdWString());
+        require(guiPackagedExe.has_value());
+        require(guiPackagedExe->parameters.mainClass == L"com.example.GuiMain");
+        require(guiPackagedExe->parameters.jvmArgs ==
+            std::vector<std::wstring>{L"-Xmx512m", L"-Dgui.package=true"});
+        require(guiPackagedExe->parameters.programArgs == std::vector<std::wstring>{L"--gui-test"});
         require(QFile::remove(outputPath));
     }
 
