@@ -13,6 +13,9 @@
 #include "jarcommon.h"
 #include "packageconfig.h"
 
+class QDragEnterEvent;
+class QDropEvent;
+
 QT_BEGIN_NAMESPACE
 
 namespace Ui
@@ -110,12 +113,15 @@ private slots:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void updateStatus(const QString& message) const;
+    void loadExeParameters(const QString& exePath);
     void loadPackageConfig(const QString& filePath);
     void savePackageConfig(const QString& filePath);
     void loadSoftConfig(const QString& filePath);

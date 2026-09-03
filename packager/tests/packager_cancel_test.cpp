@@ -2,13 +2,17 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -80,6 +84,46 @@ int main(int argc, char* argv[])
     const auto packagedExe = JarCommon::readPackagedExe(outputPath.toStdWString());
     require(packagedExe.has_value());
     require(packagedExe->layout.jarSize == 4);
+
+    {
+        JarPackagerWindow dragWindow;
+        QMimeData invalidMimeData;
+        invalidMimeData.setUrls({QUrl::fromLocalFile(jarPath)});
+        QDragEnterEvent invalidDragEvent(QPoint(10, 10), Qt::CopyAction, &invalidMimeData, Qt::LeftButton,
+                                         Qt::NoModifier);
+        QApplication::sendEvent(&dragWindow, &invalidDragEvent);
+        require(!invalidDragEvent.isAccepted());
+
+        QMimeData exeMimeData;
+        exeMimeData.setUrls({QUrl::fromLocalFile(outputPath)});
+        QDragEnterEvent dragEvent(QPoint(10, 10), Qt::CopyAction, &exeMimeData, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&dragWindow, &dragEvent);
+        require(dragEvent.isAccepted());
+
+        QDropEvent dropEvent(QPointF(10, 10), Qt::CopyAction, &exeMimeData, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&dragWindow, &dropEvent);
+        require(dropEvent.isAccepted());
+
+        auto* externalExePathEdit = dragWindow.findChild<QLineEdit*>("externalExePathEdit");
+        auto* modifyExeButton = dragWindow.findChild<QPushButton*>("modifyExeBtn");
+        auto* settingsTab = dragWindow.findChild<QTabWidget*>("settingsTab");
+        require(externalExePathEdit != nullptr);
+        require(modifyExeButton != nullptr);
+        require(settingsTab != nullptr);
+        require(externalExePathEdit->text() == QFileInfo(outputPath).absoluteFilePath());
+        require(externalExePathEdit->isReadOnly());
+        require(modifyExeButton->text() == "保存 EXE 参数");
+        require(settingsTab->currentWidget()->objectName() == "exeSettings");
+        require(dragWindow.statusBar()->currentMessage() == "已加载EXE参数: output.exe");
+        if (const QString screenshotPath = qEnvironmentVariable("JAR_PACKAGER_DRAG_QA_SCREENSHOT");
+            !screenshotPath.isEmpty())
+        {
+            dragWindow.show();
+            application.processEvents();
+            require(dragWindow.grab().save(screenshotPath));
+        }
+    }
+
     require(QFile::remove(outputPath));
 
     {

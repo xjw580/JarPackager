@@ -15,12 +15,15 @@ Description:
 #define NOMINMAX
 #include <QBuffer>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QEvent>
 #include <QFileDialog>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QProcess>
 #include <QProgressDialog>
 #include <QSignalBlocker>
@@ -46,6 +49,30 @@ import std;
 JarPackagerWindow* JarPackagerWindow::instance = nullptr;
 static QMutex logMutex;
 static bool loggingEnabled = false;
+
+namespace
+{
+    std::optional<QString> droppedExecutablePath(const QMimeData* mimeData)
+    {
+        if (mimeData == nullptr || !mimeData->hasUrls())
+        {
+            return std::nullopt;
+        }
+
+        const QList<QUrl> urls = mimeData->urls();
+        if (urls.size() != 1 || !urls.constFirst().isLocalFile())
+        {
+            return std::nullopt;
+        }
+
+        const QFileInfo fileInfo(urls.constFirst().toLocalFile());
+        if (!fileInfo.isFile() || fileInfo.suffix().compare("exe", Qt::CaseInsensitive) != 0)
+        {
+            return std::nullopt;
+        }
+        return fileInfo.absoluteFilePath();
+    }
+}
 
 QJsonObject SoftConfig::toJson() const
 {
@@ -73,6 +100,7 @@ void SoftConfig::fromJson(const QJsonObject& obj)
 JarPackagerWindow::JarPackagerWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::JarPackagerWindow)
 {
     ui->setupUi(this);
+    setAcceptDrops(true);
 
     // 设置静态实例指针
     instance = this;
@@ -487,6 +515,11 @@ void JarPackagerWindow::on_loadExeBtn_clicked()
         return;
     }
 
+    loadExeParameters(exePath);
+}
+
+void JarPackagerWindow::loadExeParameters(const QString& exePath)
+{
     const auto config = PackagerCore::ExeParameterEditor::readParameters(exePath.toStdWString());
     if (!config)
     {
@@ -505,8 +538,32 @@ void JarPackagerWindow::on_loadExeBtn_clicked()
 
     applyPackageConfigToUi(PackageConfig::fromNative(config.value()), false);
     setExeParameterEditMode(true);
+    ui->settingsTab->setCurrentWidget(ui->exeSettings);
     updateStatus(QString("已加载EXE参数: %1").arg(QFileInfo(exePath).fileName()));
     qInfo() << "已加载EXE参数," << exePath;
+}
+
+void JarPackagerWindow::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (droppedExecutablePath(event->mimeData()))
+    {
+        event->acceptProposedAction();
+        return;
+    }
+    event->ignore();
+}
+
+void JarPackagerWindow::dropEvent(QDropEvent* event)
+{
+    const auto exePath = droppedExecutablePath(event->mimeData());
+    if (!exePath)
+    {
+        event->ignore();
+        return;
+    }
+
+    event->acceptProposedAction();
+    loadExeParameters(exePath.value());
 }
 
 void JarPackagerWindow::on_modifyExeBtn_clicked()
