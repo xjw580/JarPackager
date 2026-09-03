@@ -79,6 +79,14 @@ if(BUILD_TESTING)
             VERBATIM
     )
     add_test(NAME packager_cancel_test COMMAND packager_cancel_test)
+
+    add_executable(packager_cli_test tests/packager_cli_test.cpp)
+    target_link_libraries(packager_cli_test PRIVATE
+            Qt${QT_VERSION_MAJOR}::Core
+            common
+    )
+    add_dependencies(packager_cli_test packager)
+    add_test(NAME packager_cli_test COMMAND packager_cli_test $<TARGET_FILE:packager>)
 endif()
 
 # 设置目标属性

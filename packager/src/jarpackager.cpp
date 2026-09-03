@@ -641,6 +641,96 @@ std::expected<bool, QString> Packager::extractJarInfo(const QString &jarPath, Pa
     return true;
 }
 
+std::expected<PackageConfig, QString> Packager::readExeParameters(const QString &exePath) {
+    const QString normalizedPath = exePath.trimmed();
+    if (normalizedPath.isEmpty()) {
+        return std::unexpected("EXE路径不能为空");
+    }
+
+    const auto packagedExe = JarCommon::readPackagedExe(std::filesystem::path(normalizedPath.toStdWString()));
+    if (!packagedExe) {
+        return std::unexpected(QString::fromStdWString(packagedExe.error()));
+    }
+    const auto properties = inspectExeProperties(normalizedPath);
+    if (!properties) {
+        return std::unexpected(properties.error());
+    }
+    return packageConfigFromPackagedExe(packagedExe.value(), properties.value(), normalizedPath);
+}
+
+std::expected<void, QString> Packager::rewriteExeParameters(const QString &sourcePath, const QString &outputPath,
+                                                            const PackageConfig &config) {
+    const QString normalizedSourcePath = sourcePath.trimmed();
+    const QString normalizedOutputPath = outputPath.trimmed();
+    if (normalizedSourcePath.isEmpty()) {
+        return std::unexpected("源EXE路径不能为空");
+    }
+    if (normalizedOutputPath.isEmpty()) {
+        return std::unexpected("输出EXE路径不能为空");
+    }
+    if (!QFileInfo(normalizedSourcePath).isFile()) {
+        return std::unexpected(QString("源EXE文件不存在: %1").arg(normalizedSourcePath));
+    }
+    if (config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM) &&
+        (config.mainClass.trimmed().isEmpty() || config.javaVersion == 0)) {
+        return std::unexpected("DirectJVM模式需要填写主类和Java版本");
+    }
+
+    const QFileInfo outputInfo(normalizedOutputPath);
+    if (!outputInfo.dir().exists()) {
+        return std::unexpected(QString("输出目录不存在: %1").arg(outputInfo.dir().absolutePath()));
+    }
+
+    QString temporaryPath;
+    {
+        QTemporaryFile temporaryFile(outputInfo.dir().filePath("." + outputInfo.fileName() + ".XXXXXX.tmp"));
+        temporaryFile.setAutoRemove(false);
+        if (!temporaryFile.open()) {
+            return std::unexpected(QString("无法在输出目录创建临时文件: %1").arg(temporaryFile.errorString()));
+        }
+        temporaryPath = temporaryFile.fileName();
+    }
+
+    const auto removeTemporaryFile = [&temporaryPath](const QString &error) -> std::expected<void, QString> {
+        QFile::remove(temporaryPath);
+        return std::unexpected(error);
+    };
+    const auto parameters = packagedExeParametersFromConfig(config);
+    if (const auto rewritten =
+            JarCommon::rewritePackagedExeParameters(std::filesystem::path(normalizedSourcePath.toStdWString()),
+                                                    std::filesystem::path(temporaryPath.toStdWString()), parameters);
+        !rewritten) {
+        return removeTemporaryFile(QString::fromStdWString(rewritten.error()));
+    }
+    if (const auto modified = modifyExe(temporaryPath, config.iconPath, config.showConsole, config.requireAdmin);
+        !modified) {
+        return removeTemporaryFile(modified.error());
+    }
+
+    const auto verification = JarCommon::readPackagedExe(std::filesystem::path(temporaryPath.toStdWString()));
+    if (!verification) {
+        return removeTemporaryFile(QString::fromStdWString(verification.error()));
+    }
+    if (verification->parameters != parameters) {
+        return removeTemporaryFile("写回后的EXE参数校验不一致");
+    }
+    const auto verifiedProperties = inspectExeProperties(temporaryPath);
+    if (!verifiedProperties) {
+        return removeTemporaryFile(verifiedProperties.error());
+    }
+    if (verifiedProperties->showConsole != config.showConsole ||
+        verifiedProperties->requireAdmin != config.requireAdmin) {
+        return removeTemporaryFile("写回后的EXE属性校验不一致");
+    }
+
+    if (!MoveFileExW(reinterpret_cast<LPCWSTR>(temporaryPath.utf16()),
+                     reinterpret_cast<LPCWSTR>(normalizedOutputPath.utf16()),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return removeTemporaryFile(QString("替换输出EXE失败: %1").arg(windowsErrorMessage(GetLastError())));
+    }
+    return {};
+}
+
 std::expected<bool, QString> Packager::modifyExe(const QString &exePath, const QString &iconPath,
                                                  const bool showConsole, const bool requireAdmin) {
     QFile exeFile(exePath);
@@ -1057,17 +1147,11 @@ void JarPackagerWindow::on_loadExeBtn_clicked() {
         return;
     }
 
-    const auto packagedExe = JarCommon::readPackagedExe(std::filesystem::path(exePath.toStdWString()));
-    if (!packagedExe) {
-        const QString error = QString::fromStdWString(packagedExe.error());
+    const auto config = Packager::readExeParameters(exePath);
+    if (!config) {
+        const QString error = config.error();
         qWarning() << "读取EXE参数失败," << error;
         QMessageBox::critical(this, "读取EXE参数失败", error);
-        return;
-    }
-    const auto exeProperties = inspectExeProperties(exePath);
-    if (!exeProperties) {
-        qWarning() << "读取EXE属性失败," << exeProperties.error();
-        QMessageBox::critical(this, "读取EXE属性失败", exeProperties.error());
         return;
     }
 
@@ -1077,8 +1161,7 @@ void JarPackagerWindow::on_loadExeBtn_clicked() {
         suspendedConfigChanged = configChanged;
     }
 
-    const PackageConfig config = packageConfigFromPackagedExe(packagedExe.value(), exeProperties.value(), exePath);
-    applyPackageConfigToUi(config, false);
+    applyPackageConfigToUi(config.value(), false);
     setExeParameterEditMode(true);
     updateStatus(QString("已加载EXE参数: %1").arg(QFileInfo(exePath).fileName()));
     qInfo() << "已加载EXE参数," << exePath;
@@ -1126,56 +1209,9 @@ void JarPackagerWindow::on_modifyExeBtn_clicked() {
     }
 
     const QFileInfo destinationInfo(destinationPath);
-    QString temporaryPath;
-    {
-        QTemporaryFile temporaryFile(
-            destinationInfo.dir().filePath("." + destinationInfo.fileName() + ".XXXXXX.tmp"));
-        temporaryFile.setAutoRemove(false);
-        if (!temporaryFile.open()) {
-            QMessageBox::critical(this, "保存EXE参数失败",
-                                  QString("无法在目标目录创建临时文件: %1").arg(temporaryFile.errorString()));
-            return;
-        }
-        temporaryPath = temporaryFile.fileName();
-    }
-
-    const auto parameters = packagedExeParametersFromConfig(config);
-    if (const auto rewritten =
-            JarCommon::rewritePackagedExeParameters(std::filesystem::path(externalExePath.toStdWString()),
-                                                    std::filesystem::path(temporaryPath.toStdWString()), parameters);
-        !rewritten) {
-        QFile::remove(temporaryPath);
-        const QString error = QString::fromStdWString(rewritten.error());
-        qWarning() << "重写EXE参数失败," << error;
-        QMessageBox::critical(this, "保存EXE参数失败", error);
-        return;
-    }
-    if (const auto modified = Packager::modifyExe(temporaryPath, QString(), config.showConsole, config.requireAdmin);
-        !modified) {
-        QFile::remove(temporaryPath);
-        qWarning() << "修改EXE属性失败," << modified.error();
-        QMessageBox::critical(this, "保存EXE参数失败", modified.error());
-        return;
-    }
-
-    const auto verification = JarCommon::readPackagedExe(std::filesystem::path(temporaryPath.toStdWString()));
-    if (!verification || verification->parameters != parameters) {
-        QFile::remove(temporaryPath);
-        const QString error =
-            verification ? QString("写回后的参数校验不一致") : QString::fromStdWString(verification.error());
-        qWarning() << "校验EXE参数失败," << error;
-        QMessageBox::critical(this, "保存EXE参数失败", error);
-        return;
-    }
-
-    if (!MoveFileExW(reinterpret_cast<LPCWSTR>(temporaryPath.utf16()),
-                     reinterpret_cast<LPCWSTR>(destinationPath.utf16()),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD errorCode = GetLastError();
-        QFile::remove(temporaryPath);
-        const QString error = QString("替换目标文件失败: %1").arg(windowsErrorMessage(errorCode));
-        qWarning() << error;
-        QMessageBox::critical(this, "保存EXE参数失败", error);
+    if (const auto rewritten = Packager::rewriteExeParameters(externalExePath, destinationPath, config); !rewritten) {
+        qWarning() << "保存EXE参数失败," << rewritten.error();
+        QMessageBox::critical(this, "保存EXE参数失败", rewritten.error());
         return;
     }
 

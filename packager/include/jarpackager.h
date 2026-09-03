@@ -154,6 +154,11 @@ class Packager {
 
     static std::expected<bool, QString> extractJarInfo(const QString &jarPath, PackageConfig &jarInfo);
 
+    static std::expected<PackageConfig, QString> readExeParameters(const QString &exePath);
+
+    static std::expected<void, QString> rewriteExeParameters(const QString &sourcePath, const QString &outputPath,
+                                                             const PackageConfig &config);
+
     static std::expected<bool, QString> modifyExe(const QString &exePath, const QString &iconPath, bool showConsole,
                                                   bool requireAdmin);
 };
