@@ -1,17 +1,12 @@
 ﻿#include "exeparametereditor.h"
 
-#include <QtCore/QDir>
-#include <QtCore/QFile>
-#include <QtCore/QFileInfo>
-#include <QtCore/QTemporaryFile>
-
 #define NOMINMAX
 #include <Windows.h>
 
-#include <filesystem>
+#include <atomic>
+#include <cwctype>
+#include <limits>
 #include <system_error>
-#include <utility>
-#include <vector>
 
 #include "jarcommon.h"
 #include "modify.h"
@@ -24,22 +19,55 @@ namespace
         bool requireAdmin;
     };
 
-    std::expected<ExeProperties, QString> inspectExeProperties(const QString& path)
+    std::wstring trim(std::wstring value)
     {
-        PEModifier modifier(path.toStdWString());
+        const auto isSpace = [](const wchar_t character) { return std::iswspace(character) != 0; };
+        while (!value.empty() && isSpace(value.front()))
+        {
+            value.erase(value.begin());
+        }
+        while (!value.empty() && isSpace(value.back()))
+        {
+            value.pop_back();
+        }
+        return value;
+    }
+
+    std::wstring windowsErrorMessage(const DWORD errorCode)
+    {
+        wchar_t* buffer = nullptr;
+        const DWORD size = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                                          FORMAT_MESSAGE_IGNORE_INSERTS,
+                                          nullptr, errorCode, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
+        if (size == 0 || buffer == nullptr)
+        {
+            return L"Windows错误码 " + std::to_wstring(errorCode);
+        }
+        std::wstring message(buffer, size);
+        LocalFree(buffer);
+        while (!message.empty() && (message.back() == L'\r' || message.back() == L'\n'))
+        {
+            message.pop_back();
+        }
+        return message;
+    }
+
+    std::expected<ExeProperties, std::wstring> inspectExeProperties(const std::filesystem::path& path)
+    {
+        PEModifier modifier(path.wstring());
         if (const auto loaded = modifier.loadFile(); !loaded)
         {
-            return std::unexpected(QString::fromStdWString(loaded.error()));
+            return std::unexpected(loaded.error());
         }
         const auto subsystem = modifier.getCurrentSubsystem();
         if (!subsystem)
         {
-            return std::unexpected(QString::fromStdWString(subsystem.error()));
+            return std::unexpected(subsystem.error());
         }
         const auto executionLevel = modifier.getExecutionLevel();
         if (!executionLevel)
         {
-            return std::unexpected(QString::fromStdWString(executionLevel.error()));
+            return std::unexpected(executionLevel.error());
         }
         return ExeProperties{
             .showConsole = subsystem.value() == IMAGE_SUBSYSTEM_WINDOWS_CUI,
@@ -47,32 +75,20 @@ namespace
         };
     }
 
-    JarCommon::PackagedExeParameters packagedExeParametersFromConfig(const PackageConfig& config)
+    JarCommon::PackagedExeParameters packagedExeParametersFromConfig(const PackagerCore::PackageConfig& config)
     {
-        std::vector<std::wstring> jvmArgs;
-        std::vector<std::wstring> programArgs;
-        jvmArgs.reserve(config.jvmArgs.size());
-        programArgs.reserve(config.programArgs.size());
-        for (const QString& argument : config.jvmArgs)
-        {
-            jvmArgs.push_back(argument.toStdWString());
-        }
-        for (const QString& argument : config.programArgs)
-        {
-            programArgs.push_back(argument.toStdWString());
-        }
         return {
             .splashShowProgress = config.splashShowProgress,
             .splashShowProgressText = config.splashShowProgressText,
             .launchTime = config.launchTime,
             .javaVersion = static_cast<std::uint32_t>(config.javaVersion),
-            .mainClass = config.mainClass.toStdWString(),
-            .jvmArgs = std::move(jvmArgs),
-            .programArgs = std::move(programArgs),
-            .javaPath = config.javaPath.toStdWString(),
-            .jarExtractPath = config.jarExtractPath.toStdWString(),
-            .splashProgramName = config.splashProgramName.toStdWString(),
-            .splashProgramVersion = config.splashProgramVersion.toStdWString(),
+            .mainClass = config.mainClass,
+            .jvmArgs = config.jvmArgs,
+            .programArgs = config.programArgs,
+            .javaPath = config.javaPath,
+            .jarExtractPath = config.jarExtractPath,
+            .splashProgramName = config.splashProgramName,
+            .splashProgramVersion = config.splashProgramVersion,
             .launchMode = config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM)
                               ? JarCommon::LaunchMode::DirectJVM
                               : JarCommon::LaunchMode::JavaExe,
@@ -88,30 +104,24 @@ namespace
         };
     }
 
-    PackageConfig packageConfigFromPackagedExe(const JarCommon::PackagedExeInfo& info,
-                                               const ExeProperties& properties,
-                                               const QString& path)
+    PackagerCore::PackageConfig packageConfigFromPackagedExe(const JarCommon::PackagedExeInfo& info,
+                                                             const ExeProperties properties,
+                                                             const std::filesystem::path& path)
     {
         const auto& parameters = info.parameters;
-        PackageConfig config{};
+        PackagerCore::PackageConfig config;
         config.enableSplash = info.hasSplashImage();
         config.splashShowProgress = parameters.splashShowProgress;
         config.splashShowProgressText = parameters.splashShowProgressText;
         config.launchTime = parameters.launchTime;
         config.javaVersion = parameters.javaVersion;
-        config.mainClass = QString::fromStdWString(parameters.mainClass);
-        for (const std::wstring& argument : parameters.jvmArgs)
-        {
-            config.jvmArgs.append(QString::fromStdWString(argument));
-        }
-        for (const std::wstring& argument : parameters.programArgs)
-        {
-            config.programArgs.append(QString::fromStdWString(argument));
-        }
-        config.javaPath = QString::fromStdWString(parameters.javaPath);
-        config.jarExtractPath = QString::fromStdWString(parameters.jarExtractPath);
-        config.splashProgramName = QString::fromStdWString(parameters.splashProgramName);
-        config.splashProgramVersion = QString::fromStdWString(parameters.splashProgramVersion);
+        config.mainClass = parameters.mainClass;
+        config.jvmArgs = parameters.jvmArgs;
+        config.programArgs = parameters.programArgs;
+        config.javaPath = parameters.javaPath;
+        config.jarExtractPath = parameters.jarExtractPath;
+        config.splashProgramName = parameters.splashProgramName;
+        config.splashProgramVersion = parameters.splashProgramVersion;
         config.launchMode = static_cast<int>(parameters.launchMode);
         config.titlePosX = parameters.titlePosX;
         config.titlePosY = parameters.titlePosY;
@@ -128,178 +138,199 @@ namespace
         return config;
     }
 
-    QString windowsErrorMessage(const DWORD errorCode)
+    std::expected<std::filesystem::path, std::wstring> createTemporaryFile(const std::filesystem::path& outputPath)
     {
-        return QString::fromLocal8Bit(std::system_category().message(static_cast<int>(errorCode)));
+        static std::atomic_uint64_t sequence{};
+        const std::filesystem::path directory = outputPath.parent_path().empty()
+                                                    ? std::filesystem::current_path()
+                                                    : outputPath.parent_path();
+        for (unsigned int attempt = 0; attempt < 100; ++attempt)
+        {
+            const std::wstring name = L"." + outputPath.filename().wstring() + L"." +
+                std::to_wstring(GetCurrentProcessId()) + L"." +
+                std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed)) + L".tmp";
+            const std::filesystem::path path = directory / name;
+            const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                            FILE_ATTRIBUTE_TEMPORARY, nullptr);
+            if (file != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(file);
+                return path;
+            }
+            const DWORD error = GetLastError();
+            if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS)
+            {
+                return std::unexpected(L"无法在输出目录创建临时文件: " + windowsErrorMessage(error));
+            }
+        }
+        return std::unexpected(L"无法在输出目录创建唯一临时文件");
     }
 }
 
-std::expected<PackageConfig, QString> ExeParameterEditor::readParameters(const QString& exePath)
+std::expected<PackagerCore::PackageConfig, std::wstring>
+PackagerCore::ExeParameterEditor::readParameters(const std::filesystem::path& exePath)
 {
-    const QString normalizedPath = exePath.trimmed();
-    if (normalizedPath.isEmpty())
+    if (trim(exePath.wstring()).empty())
     {
-        return std::unexpected("EXE路径不能为空");
+        return std::unexpected(L"EXE路径不能为空");
     }
-
-    const auto packagedExe = JarCommon::readPackagedExe(std::filesystem::path(normalizedPath.toStdWString()));
+    const auto packagedExe = JarCommon::readPackagedExe(exePath);
     if (!packagedExe)
     {
-        return std::unexpected(QString::fromStdWString(packagedExe.error()));
+        return std::unexpected(packagedExe.error());
     }
-    const auto properties = inspectExeProperties(normalizedPath);
+    const auto properties = inspectExeProperties(exePath);
     if (!properties)
     {
         return std::unexpected(properties.error());
     }
-    return packageConfigFromPackagedExe(packagedExe.value(), properties.value(), normalizedPath);
+    return packageConfigFromPackagedExe(packagedExe.value(), properties.value(), exePath);
 }
 
-std::expected<void, QString> ExeParameterEditor::rewriteParameters(const QString& sourcePath,
-                                                                   const QString& outputPath,
-                                                                   const PackageConfig& config)
+std::expected<void, std::wstring>
+PackagerCore::ExeParameterEditor::rewriteParameters(const std::filesystem::path& sourcePath,
+                                                    const std::filesystem::path& outputPath,
+                                                    const PackageConfig& config)
 {
-    const QString normalizedSourcePath = sourcePath.trimmed();
-    const QString normalizedOutputPath = outputPath.trimmed();
-    if (normalizedSourcePath.isEmpty())
+    if (trim(sourcePath.wstring()).empty())
     {
-        return std::unexpected("源EXE路径不能为空");
+        return std::unexpected(L"源EXE路径不能为空");
     }
-    if (normalizedOutputPath.isEmpty())
+    if (trim(outputPath.wstring()).empty())
     {
-        return std::unexpected("输出EXE路径不能为空");
+        return std::unexpected(L"输出EXE路径不能为空");
     }
-    if (!QFileInfo(normalizedSourcePath).isFile())
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(sourcePath, error))
     {
-        return std::unexpected(QString("源EXE文件不存在: %1").arg(normalizedSourcePath));
+        return std::unexpected(L"源EXE文件不存在: " + sourcePath.wstring());
     }
     if (config.launchMode == static_cast<int>(JarCommon::LaunchMode::DirectJVM) &&
-        (config.mainClass.trimmed().isEmpty() || config.javaVersion == 0))
+        (trim(config.mainClass).empty() || config.javaVersion == 0))
     {
-        return std::unexpected("DirectJVM模式需要填写主类和Java版本");
+        return std::unexpected(L"DirectJVM模式需要填写主类和Java版本");
+    }
+    if (config.javaVersion > std::numeric_limits<std::uint32_t>::max())
+    {
+        return std::unexpected(L"Java版本编码超出EXE可存储范围");
     }
 
-    const QFileInfo outputInfo(normalizedOutputPath);
-    if (!outputInfo.dir().exists())
+    const std::filesystem::path outputDirectory = outputPath.parent_path().empty()
+                                                      ? std::filesystem::current_path()
+                                                      : outputPath.parent_path();
+    if (!std::filesystem::is_directory(outputDirectory, error))
     {
-        return std::unexpected(QString("输出目录不存在: %1").arg(outputInfo.dir().absolutePath()));
+        return std::unexpected(L"输出目录不存在: " + outputDirectory.wstring());
     }
 
-    QString temporaryPath;
+    auto temporaryPathResult = createTemporaryFile(outputPath);
+    if (!temporaryPathResult)
     {
-        QTemporaryFile temporaryFile(outputInfo.dir().filePath("." + outputInfo.fileName() + ".XXXXXX.tmp"));
-        temporaryFile.setAutoRemove(false);
-        if (!temporaryFile.open())
-        {
-            return std::unexpected(QString("无法在输出目录创建临时文件: %1").arg(temporaryFile.errorString()));
-        }
-        temporaryPath = temporaryFile.fileName();
+        return std::unexpected(temporaryPathResult.error());
     }
-
-    const auto removeTemporaryFile = [&temporaryPath](const QString& error) -> std::expected<void, QString>
+    const std::filesystem::path temporaryPath = std::move(temporaryPathResult.value());
+    const auto fail = [&temporaryPath](std::wstring message) -> std::expected<void, std::wstring>
     {
-        QFile::remove(temporaryPath);
-        return std::unexpected(error);
+        std::error_code ignored;
+        std::filesystem::remove(temporaryPath, ignored);
+        return std::unexpected(std::move(message));
     };
+
     const auto parameters = packagedExeParametersFromConfig(config);
-    if (const auto rewritten =
-            JarCommon::rewritePackagedExeParameters(std::filesystem::path(normalizedSourcePath.toStdWString()),
-                                                    std::filesystem::path(temporaryPath.toStdWString()), parameters);
+    if (const auto rewritten = JarCommon::rewritePackagedExeParameters(sourcePath, temporaryPath, parameters);
         !rewritten)
     {
-        return removeTemporaryFile(QString::fromStdWString(rewritten.error()));
+        return fail(rewritten.error());
     }
     if (const auto modified = modifyProperties(temporaryPath, config.iconPath, config.showConsole, config.requireAdmin);
         !modified)
     {
-        return removeTemporaryFile(modified.error());
+        return fail(modified.error());
     }
 
-    const auto verification = JarCommon::readPackagedExe(std::filesystem::path(temporaryPath.toStdWString()));
+    const auto verification = JarCommon::readPackagedExe(temporaryPath);
     if (!verification)
     {
-        return removeTemporaryFile(QString::fromStdWString(verification.error()));
+        return fail(verification.error());
     }
     if (verification->parameters != parameters)
     {
-        return removeTemporaryFile("写回后的EXE参数校验不一致");
+        return fail(L"写回后的EXE参数校验不一致");
     }
     const auto verifiedProperties = inspectExeProperties(temporaryPath);
     if (!verifiedProperties)
     {
-        return removeTemporaryFile(verifiedProperties.error());
+        return fail(verifiedProperties.error());
     }
     if (verifiedProperties->showConsole != config.showConsole ||
         verifiedProperties->requireAdmin != config.requireAdmin)
     {
-        return removeTemporaryFile("写回后的EXE属性校验不一致");
+        return fail(L"写回后的EXE属性校验不一致");
     }
 
-    if (!MoveFileExW(reinterpret_cast<LPCWSTR>(temporaryPath.utf16()),
-                     reinterpret_cast<LPCWSTR>(normalizedOutputPath.utf16()),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (!MoveFileExW(temporaryPath.c_str(), outputPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
     {
-        return removeTemporaryFile(QString("替换输出EXE失败: %1").arg(windowsErrorMessage(GetLastError())));
+        return fail(L"替换输出EXE失败: " + windowsErrorMessage(GetLastError()));
     }
     return {};
 }
 
-std::expected<void, QString> ExeParameterEditor::modifyProperties(const QString& exePath,
-                                                                  const QString& iconPath,
-                                                                  const bool showConsole,
-                                                                  const bool requireAdmin)
+std::expected<void, std::wstring>
+PackagerCore::ExeParameterEditor::modifyProperties(const std::filesystem::path& exePath,
+                                                   const std::filesystem::path& iconPath,
+                                                   const bool showConsole,
+                                                   const bool requireAdmin)
 {
-    QFile exeFile(exePath);
-    if (!exeFile.open(QIODevice::ReadWrite))
+    const HANDLE file = CreateFileW(exePath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
     {
-        return std::unexpected(QString("无法打开EXE文件: %1").arg(exeFile.errorString()));
+        return std::unexpected(L"无法打开EXE文件: " + windowsErrorMessage(GetLastError()));
     }
-    exeFile.close();
+    CloseHandle(file);
 
-    PEModifier modifier(exePath.toStdWString());
+    PEModifier modifier(exePath.wstring());
     if (const auto loaded = modifier.loadFile(); !loaded)
     {
-        return std::unexpected(QString::fromStdWString(loaded.error()));
+        return std::unexpected(loaded.error());
     }
-
     const auto executionLevel = modifier.getExecutionLevel();
     if (!executionLevel)
     {
-        return std::unexpected(QString::fromStdWString(executionLevel.error()));
+        return std::unexpected(executionLevel.error());
     }
     if (requireAdmin && executionLevel.value() == ExecutionLevel::AsInvoker)
     {
         if (const auto changed = modifier.setExecutionLevel(ExecutionLevel::RequireAdmin); !changed)
         {
-            return std::unexpected(QString::fromStdWString(changed.error()));
+            return std::unexpected(changed.error());
         }
     }
     else if (!requireAdmin && executionLevel.value() == ExecutionLevel::RequireAdmin)
     {
         if (const auto changed = modifier.setExecutionLevel(ExecutionLevel::AsInvoker); !changed)
         {
-            return std::unexpected(QString::fromStdWString(changed.error()));
+            return std::unexpected(changed.error());
         }
     }
 
-    if (!iconPath.isEmpty())
+    if (!iconPath.empty())
     {
-        QFile iconFile(iconPath);
-        if (!iconFile.open(QIODevice::ReadOnly))
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(iconPath, error))
         {
-            return std::unexpected(QString("无法打开图标文件: %1").arg(iconFile.errorString()));
+            return std::unexpected(L"无法打开图标文件: " + iconPath.wstring());
         }
-        iconFile.close();
-        if (const auto updated = modifier.setIcon(iconPath.toStdWString().c_str()); !updated)
+        if (const auto updated = modifier.setIcon(iconPath.c_str()); !updated)
         {
-            return std::unexpected(QString("无法更新图标: %1").arg(QString::fromStdWString(updated.error())));
+            return std::unexpected(L"无法更新图标: " + updated.error());
         }
     }
 
     const WORD subsystem = showConsole ? IMAGE_SUBSYSTEM_WINDOWS_CUI : IMAGE_SUBSYSTEM_WINDOWS_GUI;
     if (const auto changed = modifier.setSubsystem(subsystem); !changed)
     {
-        return std::unexpected(QString::fromStdWString(changed.error()));
+        return std::unexpected(changed.error());
     }
     return {};
 }

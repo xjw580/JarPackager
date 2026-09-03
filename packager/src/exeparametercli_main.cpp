@@ -1,39 +1,34 @@
 ﻿#include "exeparametercli.h"
 
-#include <QtCore/QCoreApplication>
-#include <QtCore/QTextStream>
+#define NOMINMAX
+#include <Windows.h>
+
+#include <filesystem>
+#include <string>
+#include <vector>
 
 namespace
 {
-    bool isHelpArgument(const QString& argument)
+    std::filesystem::path applicationFilePath()
     {
-        return argument == "-h" || argument == "--help" || argument == "/?";
+        std::wstring buffer(32768, L'\0');
+        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (length == 0 || length == buffer.size())
+        {
+            return {};
+        }
+        buffer.resize(length);
+        return buffer;
     }
 }
 
-int main(int argc, char* argv[])
+int wmain(const int argc, wchar_t* argv[])
 {
-    QCoreApplication application(argc, argv);
-    QCoreApplication::setApplicationName("JAR Packager CLI");
-    QCoreApplication::setApplicationVersion("1.0.0");
-
-    const QStringList arguments = QCoreApplication::arguments();
-    for (const QString& argument : arguments)
+    std::vector<std::wstring> arguments;
+    arguments.reserve(static_cast<std::size_t>(argc));
+    for (int index = 0; index < argc; ++index)
     {
-        if (isHelpArgument(argument))
-        {
-            QTextStream stream(stdout);
-            stream << "用法:" << Qt::endl;
-            ExeParameterCli::printUsage(stream, "packager-cli.exe");
-            return 0;
-        }
+        arguments.emplace_back(argv[index]);
     }
-    if (!ExeParameterCli::handles(arguments))
-    {
-        QTextStream errorStream(stderr);
-        errorStream << "缺少EXE参数操作\n用法:" << Qt::endl;
-        ExeParameterCli::printUsage(errorStream, "packager-cli.exe");
-        return 2;
-    }
-    return ExeParameterCli::run(arguments);
+    return PackagerCli::run(arguments, applicationFilePath());
 }

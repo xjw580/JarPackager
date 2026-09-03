@@ -4,6 +4,8 @@
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 
+#include "nativepackageconfig.h"
+
 class PackageConfig
 {
 public:
@@ -29,17 +31,21 @@ public:
     QString externalExePath{};
     bool enableZip = false;
     QStringList zipPaths{};
-    float titlePosX = 50.0f;
-    float titlePosY = 33.0f;
-    float versionPosX = 50.0f;
-    float versionPosY = 45.0f;
-    float statusPosX = 5.0f;
-    float statusPosY = 85.0f;
-    float titleFontSizePercent = 15.0f;
-    float versionFontSizePercent = 9.0f;
-    float statusFontSizePercent = 5.5f;
+    float titlePosX = 50.0F;
+    float titlePosY = 33.0F;
+    float versionPosX = 50.0F;
+    float versionPosY = 45.0F;
+    float statusPosX = 5.0F;
+    float statusPosY = 85.0F;
+    float titleFontSizePercent = 15.0F;
+    float versionFontSizePercent = 9.0F;
+    float statusFontSizePercent = 5.5F;
 
     [[nodiscard]] QJsonObject toJson() const;
 
-    void fromJson(const QJsonObject& obj);
+    void fromJson(const QJsonObject& object);
+
+    [[nodiscard]] PackagerCore::PackageConfig toNative() const;
+
+    [[nodiscard]] static PackageConfig fromNative(const PackagerCore::PackageConfig& config);
 };

@@ -15,13 +15,16 @@
 
 #include <cstdlib>
 #include <optional>
+#include <source_location>
 
 namespace
 {
-    void require(const bool condition)
+    void require(const bool condition,
+                 const std::source_location location = std::source_location::current())
     {
         if (!condition)
         {
+            qCritical("require failed at %s:%u", location.file_name(), location.line());
             std::abort();
         }
     }

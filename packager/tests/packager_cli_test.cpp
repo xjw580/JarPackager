@@ -1,26 +1,58 @@
 ﻿#include "modify.h"
+#include "nativepackageconfig.h"
+#include "jarcommon.h"
 #include "packagedexe.h"
 
-#include <QCoreApplication>
-#include <QFile>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QProcess>
-#include <QTemporaryDir>
-
+#define NOMINMAX
 #include <Windows.h>
+
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <source_location>
+#include <string>
+#include <vector>
 
 namespace
 {
-    void require(const bool condition)
+    void require(const bool condition,
+                 const std::source_location location = std::source_location::current())
     {
         if (!condition)
         {
+            std::fprintf(stderr, "require failed at %s:%u\n", location.file_name(), location.line());
             std::abort();
         }
     }
+
+    class TemporaryDirectory
+    {
+    public:
+        TemporaryDirectory()
+        {
+            static std::atomic_uint64_t sequence{};
+            path_ = std::filesystem::temp_directory_path() /
+            (L"jar-packager-cli-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed)));
+            require(std::filesystem::create_directories(path_));
+        }
+
+        ~TemporaryDirectory()
+        {
+            std::error_code error;
+            std::filesystem::remove_all(path_, error);
+        }
+
+        [[nodiscard]] const std::filesystem::path& path() const
+        {
+            return path_;
+        }
+
+    private:
+        std::filesystem::path path_;
+    };
 
     JarCommon::PackagedExeParameters sampleParameters()
     {
@@ -40,110 +72,112 @@ namespace
         };
     }
 
-    void writePackagedExeFixture(const QString& executablePath, const QString& fixturePath)
+    void writePackagedExeFixture(const std::filesystem::path& executablePath,
+                                 const std::filesystem::path& fixturePath)
     {
-        require(QFile::copy(executablePath, fixturePath));
-
-        QFile fixture(fixturePath);
-        require(fixture.open(QIODevice::Append));
-        const QByteArray jarData("JAR-CONTENT");
+        require(std::filesystem::copy_file(executablePath, fixturePath));
+        const std::string jarData = "JAR-CONTENT";
         const JarCommon::PackagedExeLayout layout{
-            .jarOffset = static_cast<std::uint64_t>(fixture.size()),
-            .jarSize = static_cast<std::uint64_t>(jarData.size()),
+            .jarOffset = std::filesystem::file_size(fixturePath),
+            .jarSize = jarData.size(),
             .splashImageSize = 0,
             .timestamp = 123456789,
         };
         const auto trailer = JarCommon::encodePackagedExeTrailer(layout, sampleParameters());
         require(trailer.has_value());
-        require(fixture.write(jarData) == jarData.size());
-        require(fixture.write(reinterpret_cast<const char*>(trailer->data()),
-                              static_cast<qint64>(trailer->size())) == static_cast<qint64>(trailer->size()));
+
+        std::ofstream fixture(fixturePath, std::ios::binary | std::ios::app);
+        require(static_cast<bool>(fixture));
+        fixture.write(jarData.data(), static_cast<std::streamsize>(jarData.size()));
+        fixture.write(reinterpret_cast<const char*>(trailer->data()), static_cast<std::streamsize>(trailer->size()));
+        require(static_cast<bool>(fixture));
     }
 
-    int runCli(const QString& executablePath, const QStringList& arguments)
+    int runCli(const std::filesystem::path& executablePath, const std::vector<std::wstring>& arguments)
     {
-        QProcess process;
-        process.start(executablePath, arguments);
-        require(process.waitForStarted());
-        require(process.waitForFinished(30000));
-        require(process.exitStatus() == QProcess::NormalExit);
-        return process.exitCode();
+        std::wstring commandLine = JarCommon::quoteWindowsCommandLineArgument(executablePath.wstring());
+        for (const std::wstring& argument : arguments)
+        {
+            commandLine += L" " + JarCommon::quoteWindowsCommandLineArgument(argument);
+        }
+
+        STARTUPINFOW startupInfo{};
+        startupInfo.cb = sizeof(startupInfo);
+        startupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        startupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        startupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        PROCESS_INFORMATION processInfo{};
+        require(CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                               executablePath.parent_path().c_str(), &startupInfo, &processInfo));
+        CloseHandle(processInfo.hThread);
+        require(WaitForSingleObject(processInfo.hProcess, 30000) == WAIT_OBJECT_0);
+        DWORD exitCode = 0;
+        require(GetExitCodeProcess(processInfo.hProcess, &exitCode));
+        CloseHandle(processInfo.hProcess);
+        return static_cast<int>(exitCode);
     }
 
-    QJsonObject readJsonObject(const QString& path)
+    std::string readJarData(const std::filesystem::path& path)
     {
-        QFile file(path);
-        require(file.open(QIODevice::ReadOnly));
-        const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
-        require(document.isObject());
-        return document.object();
-    }
-
-    void writeJsonObject(const QString& path, const QJsonObject& object)
-    {
-        QFile file(path);
-        require(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        const QByteArray data = QJsonDocument(object).toJson(QJsonDocument::Indented);
-        require(file.write(data) == data.size());
-    }
-
-    QByteArray readJarData(const QString& path)
-    {
-        const auto info = JarCommon::readPackagedExe(path.toStdWString());
+        const auto info = JarCommon::readPackagedExe(path);
         require(info.has_value());
-        QFile file(path);
-        require(file.open(QIODevice::ReadOnly));
-        require(file.seek(static_cast<qint64>(info->layout.jarOffset)));
-        return file.read(static_cast<qint64>(info->layout.jarSize));
+        std::ifstream file(path, std::ios::binary);
+        require(static_cast<bool>(file));
+        file.seekg(static_cast<std::streamoff>(info->layout.jarOffset));
+        std::string data(static_cast<std::size_t>(info->layout.jarSize), '\0');
+        file.read(data.data(), static_cast<std::streamsize>(data.size()));
+        require(file.gcount() == static_cast<std::streamsize>(data.size()));
+        return data;
     }
 }
 
-int main(int argc, char* argv[])
+int wmain(const int argc, wchar_t* argv[])
 {
-    QCoreApplication application(argc, argv);
-    require(application.arguments().size() == 2);
-    const QString packagerPath = application.arguments().at(1);
+    require(argc == 2);
+    const std::filesystem::path packagerPath = argv[1];
 
-    QTemporaryDir directory;
-    require(directory.isValid());
-    const QString sourcePath = directory.filePath("source.exe");
-    const QString parametersPath = directory.filePath("parameters.json");
-    const QString modifiedParametersPath = directory.filePath("modified-parameters.json");
-    const QString outputPath = directory.filePath("modified.exe");
-    const QString verificationPath = directory.filePath("verification.json");
+    TemporaryDirectory directory;
+    const std::filesystem::path sourcePath = directory.path() / L"source.exe";
+    const std::filesystem::path parametersPath = directory.path() / L"parameters.json";
+    const std::filesystem::path modifiedParametersPath = directory.path() / L"modified-parameters.json";
+    const std::filesystem::path outputPath = directory.path() / L"modified.exe";
+    const std::filesystem::path verificationPath = directory.path() / L"verification.json";
     writePackagedExeFixture(packagerPath, sourcePath);
 
-    require(runCli(packagerPath, {"--get-exe-params", "--output", parametersPath}) == 2);
-    require(runCli(packagerPath, {"--get-exe-params", sourcePath, "--output", sourcePath}) == 2);
-    require(JarCommon::readPackagedExe(sourcePath.toStdWString()).has_value());
-    require(runCli(packagerPath, {"--get-exe-params", sourcePath, "--output", parametersPath}) == 0);
-    QJsonObject parameters = readJsonObject(parametersPath);
-    require(parameters.value("mainClass").toString() == "com.example.Main");
-    require(parameters.value("jvmArgs").toArray() == QJsonArray{"-Xmx512m"});
-    require(parameters.value("externalExePath").toString() == sourcePath);
-    require(parameters.value("showConsole").isBool());
-    require(parameters.value("requireAdmin").isBool());
+    require(runCli(packagerPath, {L"--get-exe-params", L"--output", parametersPath.wstring()}) == 2);
+    require(runCli(packagerPath, {L"--get-exe-params", sourcePath.wstring(), L"--output", sourcePath.wstring()}) == 2);
+    require(JarCommon::readPackagedExe(sourcePath).has_value());
+    require(runCli(packagerPath,
+                   {L"--get-exe-params", sourcePath.wstring(), L"--output", parametersPath.wstring()}) == 0);
 
-    const bool showConsole = !parameters.value("showConsole").toBool();
-    parameters["mainClass"] = "com.example.ModifiedMain";
-    parameters["jvmArgs"] = QJsonArray{"-Xmx2g", "-Dprofile=production"};
-    parameters["launchTime"] = QString::number(4200);
-    parameters["splashProgramName"] = "修改后的程序";
-    parameters["showConsole"] = showConsole;
-    writeJsonObject(modifiedParametersPath, parameters);
+    auto parameters = PackagerCore::loadConfig(parametersPath);
+    require(parameters.has_value());
+    require(parameters->mainClass == L"com.example.Main");
+    require(parameters->jvmArgs == std::vector<std::wstring>{L"-Xmx512m"});
+    require(parameters->externalExePath == sourcePath);
+    const bool showConsole = !parameters->showConsole;
+    parameters->mainClass = L"com.example.ModifiedMain";
+    parameters->jvmArgs = {L"-Xmx2g", L"-Dprofile=production"};
+    parameters->launchTime = 4200;
+    parameters->splashProgramName = L"修改后的程序";
+    parameters->showConsole = showConsole;
+    require(PackagerCore::saveConfig(modifiedParametersPath, *parameters).has_value());
 
     require(runCli(packagerPath,
                    {
-                       "--modify-exe", sourcePath, "--params", modifiedParametersPath, "--output",
-                       modifiedParametersPath
+                       L"--modify-exe", sourcePath.wstring(), L"--params", modifiedParametersPath.wstring(),
+                       L"--output", modifiedParametersPath.wstring()
                    }) == 2);
-    require(readJsonObject(modifiedParametersPath).value("mainClass").toString() == "com.example.ModifiedMain");
     require(runCli(packagerPath,
-                   {"--modify-exe", sourcePath, "--params", modifiedParametersPath, "--output", outputPath}) == 0);
-    require(QFile::exists(outputPath));
+                   {
+                       L"--modify-exe", sourcePath.wstring(), L"--params", modifiedParametersPath.wstring(),
+                       L"--output", outputPath.wstring()
+                   }) == 0);
+    require(std::filesystem::is_regular_file(outputPath));
     require(readJarData(sourcePath) == readJarData(outputPath));
 
-    const auto modified = JarCommon::readPackagedExe(outputPath.toStdWString());
+    const auto modified = JarCommon::readPackagedExe(outputPath);
     require(modified.has_value());
     require(modified->parameters.mainClass == L"com.example.ModifiedMain");
     require(modified->parameters.jvmArgs == std::vector<std::wstring>{L"-Xmx2g", L"-Dprofile=production"});
@@ -151,24 +185,45 @@ int main(int argc, char* argv[])
     require(modified->parameters.splashProgramName == L"修改后的程序");
     require(modified->layout.timestamp == 123456789);
 
-    PEModifier modifier(outputPath.toStdWString());
+    PEModifier modifier(outputPath.wstring());
     require(modifier.loadFile().has_value());
     const auto subsystem = modifier.getCurrentSubsystem();
     require(subsystem.has_value());
     require((subsystem.value() == IMAGE_SUBSYSTEM_WINDOWS_CUI) == showConsole);
 
-    require(runCli(packagerPath, {"--get-exe-params", outputPath, "--output", verificationPath}) == 0);
-    const QJsonObject verification = readJsonObject(verificationPath);
-    require(verification.value("mainClass").toString() == "com.example.ModifiedMain");
-    require(verification.value("showConsole").toBool() == showConsole);
-
-    parameters["mainClass"] = "com.example.InPlaceMain";
-    writeJsonObject(modifiedParametersPath, parameters);
     require(runCli(packagerPath,
-                   {"--modify-exe", outputPath, "--params", modifiedParametersPath, "--output", outputPath}) == 0);
-    const auto inPlaceModified = JarCommon::readPackagedExe(outputPath.toStdWString());
-    require(inPlaceModified.has_value());
-    require(inPlaceModified->parameters.mainClass == L"com.example.InPlaceMain");
+                   {L"--get-exe-params", outputPath.wstring(), L"--output", verificationPath.wstring()}) == 0);
+    const auto verification = PackagerCore::loadConfig(verificationPath);
+    require(verification.has_value());
+    require(verification->mainClass == L"com.example.ModifiedMain");
+    require(verification->showConsole == showConsole);
 
-    require(runCli(packagerPath, {"--modify-exe", sourcePath, "--output", outputPath}) == 2);
+    parameters->mainClass = L"com.example.InPlaceMain";
+    require(PackagerCore::saveConfig(modifiedParametersPath, *parameters).has_value());
+    require(runCli(packagerPath,
+                   {
+                       L"--modify-exe", outputPath.wstring(), L"--params", modifiedParametersPath.wstring(),
+                       L"--output", outputPath.wstring()
+                   }) == 0);
+    require(JarCommon::readPackagedExe(outputPath)->parameters.mainClass == L"com.example.InPlaceMain");
+
+    const std::filesystem::path jarPath = directory.path() / L"input.jar";
+    const std::filesystem::path packagedPath = directory.path() / L"packaged.exe";
+    {
+        std::ofstream jar(jarPath, std::ios::binary);
+        jar << "CLI-PACKAGE";
+    }
+    PackagerCore::PackageConfig packageConfig;
+    packageConfig.jarPath = jarPath;
+    packageConfig.outputPath = packagedPath;
+    packageConfig.mainClass = L"com.example.PackagedMain";
+    const std::filesystem::path packageConfigPath = directory.path() / L"package.json";
+    require(PackagerCore::saveConfig(packageConfigPath, packageConfig).has_value());
+    require(runCli(packagerPath, {L"--config", packageConfigPath.wstring()}) == 0);
+    const auto packaged = JarCommon::readPackagedExe(packagedPath);
+    require(packaged.has_value());
+    require(packaged->parameters.mainClass == L"com.example.PackagedMain");
+    require(readJarData(packagedPath) == "CLI-PACKAGE");
+
+    require(runCli(packagerPath, {L"--modify-exe", sourcePath.wstring(), L"--output", outputPath.wstring()}) == 2);
 }
