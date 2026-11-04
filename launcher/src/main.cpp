@@ -780,7 +780,7 @@ int wmain(int argc, wchar_t *argv[]) {
             programArgs.emplace_back(argv[i]);
         }
 
-        std::thread t([&] {
+        auto launchJava = [&] {
             struct Defer {
                 ~Defer() { splashGuard.closeSplash(); }
             } defer{};
@@ -869,20 +869,25 @@ int wmain(int argc, wchar_t *argv[]) {
                 }
             }
             return 0;
-        });
+        };
 
+        std::shared_ptr<SplashScreen> splash;
         if (imageSize > 0 && IsWindows10OrGreater()) {
             if (const auto imageData = loadImageFromExe(executablePath, jarOffset + jarSize, imageSize);
                 !imageData.empty()) {
-                const auto splash = std::make_shared<SplashScreen>(
+                splash = std::make_shared<SplashScreen>(
                     imageData, splashProgramName, splashProgramVersion, splashShowProgress, splashShowProgressText,
                     titlePosX, titlePosY, versionPosX, versionPosY, statusPosX, statusPosY, titleFontSizePercent,
                     versionFontSizePercent, statusFontSizePercent);
-                if (splashGuard.initSplash(splash)) {
-                    updateSplashProgress(splash, launchTime);
+                if (const HWND hwnd = splash->GetHandle(); hwnd && splashGuard.initSplash(splash)) {
+                    jvmArgs.emplace_back(L"-Dsplash.hwnd=" + std::to_wstring(reinterpret_cast<std::uintptr_t>(hwnd)));
+                } else {
+                    splash.reset();
                 }
             }
         }
+        std::thread t(launchJava);
+        updateSplashProgress(splash, launchTime);
         t.join();
         return 0;
     } catch (const std::exception &e) {
