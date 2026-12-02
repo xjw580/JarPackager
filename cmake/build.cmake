@@ -56,11 +56,13 @@ macro(my_add_target name type compress)
 
     # 定义自定义模块文件集
     file(GLOB_RECURSE MODULE_FILES CONFIGURE_DEPENDS src/*.cppm)
-    target_sources(${name}
-            PUBLIC
-            FILE_SET modules TYPE CXX_MODULES FILES
-            ${MODULE_FILES}
-    )
+    if (MODULE_FILES)
+        target_sources(${name}
+                PUBLIC
+                FILE_SET modules TYPE CXX_MODULES FILES
+                ${MODULE_FILES}
+        )
+    endif ()
 
     # 链接标准库模块
     target_link_libraries(${name} PRIVATE std_lib)
